@@ -806,13 +806,18 @@
         </article>
         <article class="feat-card">
           <span class="feat-tag">Speed</span>
-          <h3>4–32x Streams &amp; Cached I/O</h3>
-          <p>Tune 4–32 parallel TCP channels and 4/8/16 MiB chunks with cached per-worker file handles, zero-copy fast path for uncompressed files, and 2 MiB socket buffers.</p>
+          <h3>4-Chunk Pipelining &amp; Lock-Free I/O</h3>
+          <p>16x default (up to 32x) parallel TCP channels with 4-chunk pipelining, positional disk writes (write_all_at / seek_write), batched state flushes, and cached file handles.</p>
+        </article>
+        <article class="feat-card">
+          <span class="feat-tag">Optical QR</span>
+          <h3>Animated QR Stream (Air-Gapped)</h3>
+          <p>Split any file with Zstd + BLAKE3 into 5–15 FPS cycling QR frames so another phone can receive it purely via camera—no Wi-Fi or cable required.</p>
         </article>
         <article class="feat-card">
           <span class="feat-tag">Cross-OS</span>
           <h3>Any OS &harr; Any OS</h3>
-          <p>Safe cross-OS path sanitization across Android, iOS, macOS, Linux (.deb &amp; .tar.gz), and Windows—with native LAN/multicast/storage permissions preconfigured.</p>
+          <p>Safe cross-OS path sanitization across Android, iOS, macOS, Linux (.deb &amp; .tar.gz with zenity/kdialog), and Windows—with native permissions, icons, and WakeLock.</p>
         </article>
       </div>
     </section>
@@ -983,12 +988,22 @@
             </tr>
             <tr>
               <td>QR Share + Approval Gate</td>
-              <td>Two-way Web Share + QR with Approve/Decline</td>
+              <td>Two-way 256 KiB streaming Web Share + QR with Approve/Decline</td>
               <td>Download-only link</td>
               <td>QR join (no web upload)</td>
               <td>QR join (app required)</td>
               <td>Room link (no approval gate)</td>
               <td>No browser QR</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td>Optical Camera QR Stream</td>
+              <td>Animated chunked QR (5–15 FPS, Zstd + BLAKE3)</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
               <td>No</td>
             </tr>
             <tr>

@@ -29,9 +29,10 @@
 | **Adaptive Compression** | **Zstd Level 1 (skips media/APKs/zips)** | None | None | None | None | None | None |
 | **Dynamic Queue** | **Add mid-transfer + single/batch Pause & Cancel** | Static queue | Basic | Basic | No | Cancel all only | No queue control |
 | **Multi-Recipient Broadcast** | **Simultaneous or Priority (*Send First*)** | 1-to-1 only | Group (no priority) | Group (no priority) | 1-to-1 | 1-to-1 | 1-to-1 |
-| **QR Share + Approval Gate** | **Two-way Web Share + QR with Approve/Decline** | Download-only link | App/QR join | App required | Room link (no gate) | No browser QR | No |
+| **QR Share + Approval Gate** | **Two-way 256 KiB streaming Web Share + QR with Approve/Decline** | Download-only link | App/QR join | App required | Room link (no gate) | No browser QR | No |
+| **Optical QR Stream** | **Animated Chunked QR via Camera (5–15 FPS, Zstd + BLAKE3)** | No | No | No | No | No | No |
 | **Discovery Reliability** | **3-Layer (Multicast + Broadcast + `/24` TCP Scan)** | Multicast only | Hotspot | Hotspot | Public signaling | BLE + AWDL | UDP broadcast |
-| **Extras** | **APK/IPA + PIN + Profile/Photo + Clipboard** | Text clip | APK share | APK share | Text clip | Links | Clipboard + notifications |
+| **Extras** | **APK/IPA + PIN + Profile/Photo + Native WakeLock + Clipboard** | Text clip | APK share | APK share | Text clip | Links | Clipboard + notifications |
 
 ---
 
@@ -60,14 +61,19 @@
 - **1-Click QR Generation:** Tap **Instant QR for Selected Files** to generate a scannable QR code for the exact files in your queue.
 - **Zero Auto-Download (Approval Gate):** Anyone who scans the QR code sees a **Sender Approval Required** screen (`403 Forbidden` on file endpoints until approved).
 - **Real-Time Visitor List:** The sender sees every person requesting access (Name + IP + Status) in real time and must explicitly tap **Approve** or **Decline** for each visitor.
-- **Download All + Two-Way Upload:** Approved browsers can download files individually or all at once (`Download All`), or drag-and-drop upload files back.
+- **Download All + Two-Way Upload:** Approved browsers can download files individually or all at once (`Download All`), or drag-and-drop upload files back using **256 KiB chunked streaming I/O** (handles multi-GB files with minimal RAM).
 
-### 5. 3-Layer Fast LAN Discovery & Network Diagnostics
+### 5. Optical Animated QR Stream (Air-Gapped Camera Transfer)
+- **Zero-Network File Transfer:** Splits any file with Zstd compression and `BLAKE3` verification into rapid cycling QR frames (`BQ1|...` protocol).
+- **Tunable Speed & Density:** Choose **5 / 10 / 15 FPS** and **240 / 420 / 680 bytes** per QR frame, with Pause/Resume, Prev/Next step controls, loop counter, and live progress (`Chunk X / Y`).
+- **Receiver Assembly:** Reconstructs out-of-order/looped frames in real time, tracks `%` completion, verifies `BLAKE3`, and writes the final file safely.
+
+### 6. 3-Layer Fast LAN Discovery & Network Diagnostics
 - **Multicast + Broadcast + TCP Scan:** Combines UDP Multicast (`224.0.0.168:53318`), Global/Subnet Broadcast (`255.255.255.255` & `x.x.x.255`), and **Fast Scan LAN** (parallel `/24` TCP probe with 180ms timeout) so devices appear even on strict routers.
 - **VPN Interference Detection:** Detects `utun`, `tun`, `wg`, `tailscale`, `warp`, etc., binds discovery to physical LAN adapters, and warns the user.
 - **Ping & Favorites:** Test reachability with `Ping` before sending, and star (`★`) favorite targets for 1-tap selection.
 
-### 6. Receive Node, Security & Customization
+### 7. Receive Node, Security & Native OS Integration
 - **Custom User Profile:** Defaults to your device/system hostname (`Platform.localHostname`), with editable **Profile Name** and **Custom Photo Avatar** persisted locally.
 - **Quick Save & Interactive Approval:** When **Quick Save** is off, incoming transfers pop up an **Accept / Decline** dialog showing sender name, file count, and total size.
 - **Optional PIN Protection:** Require a PIN on the receiver (and enter it on the sender) to block unauthorized LAN transfers.
@@ -75,7 +81,12 @@
   - *Skip if BLAKE3 hash matches* (instant deduplication)
   - *Auto-rename incoming duplicates* (`file (1).ext`)
   - *Overwrite existing files*
-- **Extra Utilities:** Live Clipboard Sync, Keep Screen Awake toggle, Adaptive Zstd toggle, Sound Notification toggle, Light/Dark theme, and Session Transfer History.
+- **Native Keep-Awake & Permissions:** Enforces `FLAG_KEEP_SCREEN_ON` + runtime storage/camera permissions on Android, `isIdleTimerDisabled` on iOS, `caffeinate` on macOS, `systemd-inhibit` + `zenity`/`kdialog` on Linux, plus Live Clipboard Sync, Adaptive Zstd, Light/Dark theme, and Session Transfer History.
+
+### 8. Engine Speed Architecture
+- **4-Chunk TCP Pipelining & 16x Default Streams:** Dispatches up to 4 chunks in flight per TCP connection across 4–32 parallel streams (16x default).
+- **Lock-Free Positional Disk Writes:** Uses `write_all_at` (Unix/Mobile) and `seek_write` (Windows) with pre-allocated `.bls-part` files and batched `.bls-state.json` flushes (every 8 chunks).
+- **Zero-Copy Uncompressed Path & Cached File Handles:** Avoids redundant buffer clones and per-chunk file open/close syscalls.
 
 ---
 
