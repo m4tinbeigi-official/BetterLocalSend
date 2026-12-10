@@ -1,17 +1,39 @@
 use crate::protocol::sanitize_relative_path;
 use qrcode::render::unicode;
 use qrcode::QrCode;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::RwLock;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QrAccessStatus {
+    Pending,
+    Approved,
+    Declined,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QrClientRequest {
+    pub client_id: String,
+    pub name: String,
+    pub ip: String,
+    pub status: QrAccessStatus,
+}
 
 #[derive(Clone)]
 pub struct WebShareConfig {
     pub shared_dir: PathBuf,
     pub receive_dir: PathBuf,
+    pub explicit_files: Option<Arc<RwLock<Vec<PathBuf>>>>,
+    pub qr_clients: Option<Arc<RwLock<HashMap<String, QrClientRequest>>>>,
+    pub require_approval: bool,
 }
 
 /// Renders a terminal-friendly Unicode QR code for a URL.
@@ -26,6 +48,21 @@ pub fn render_qr_terminal(url: &str) -> String {
     }
 }
 
+/// Returns `(width, modules_0_or_1)` for rendering a QR code in GUI clients.
+pub fn qr_matrix(text: &str) -> Option<(usize, Vec<u8>)> {
+    let code = QrCode::new(text.as_bytes()).ok()?;
+    let width = code.width();
+    let modules = code
+        .into_colors()
+        .into_iter()
+        .map(|c| match c {
+            qrcode::Color::Dark => 1u8,
+            qrcode::Color::Light => 0u8,
+        })
+        .collect();
+    Some((width, modules))
+}
+
 /// Starts a lightweight Two-Way Web Share HTTP/1.1 server:
 /// - `GET /` serves an interactive HTML5 drag-and-drop upload & download page
 /// - `GET /api/files` lists shared files as JSON
@@ -38,15 +75,49 @@ pub async fn serve_web_share(bind_addr: SocketAddr, config: WebShareConfig) -> s
     let config = Arc::new(config);
 
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, peer_addr) = listener.accept().await?;
         let cfg = Arc::clone(&config);
         tokio::spawn(async move {
-            let _ = handle_http(stream, cfg).await;
+            let _ = handle_http(stream, peer_addr, cfg).await;
         });
     }
 }
 
-async fn handle_http(stream: TcpStream, cfg: Arc<WebShareConfig>) -> std::io::Result<()> {
+async fn is_client_approved(cfg: &WebShareConfig, query_or_path: &str) -> bool {
+    if !cfg.require_approval {
+        return true;
+    }
+    let Some(lock) = &cfg.qr_clients else {
+        return false;
+    };
+    let cid = query_param(query_or_path, "cid").unwrap_or_default();
+    if cid.is_empty() {
+        return false;
+    }
+    let guard = lock.read().await;
+    matches!(
+        guard.get(&cid).map(|c| c.status),
+        Some(QrAccessStatus::Approved)
+    )
+}
+
+fn query_param(target: &str, key: &str) -> Option<String> {
+    let (_, query) = target.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(url_decode(v));
+            }
+        }
+    }
+    None
+}
+
+async fn handle_http(
+    stream: TcpStream,
+    peer_addr: SocketAddr,
+    cfg: Arc<WebShareConfig>,
+) -> std::io::Result<()> {
     let (rx, mut tx) = stream.into_split();
     let mut reader = BufReader::new(rx);
 
@@ -86,16 +157,111 @@ async fn handle_http(stream: TcpStream, cfg: Arc<WebShareConfig>) -> std::io::Re
             tx.write_all(hdr.as_bytes()).await?;
             tx.write_all(html).await?;
         }
-        ("GET", "/api/files") => {
+        ("POST", path) if path.starts_with("/api/request-access") => {
+            if content_length > 0 {
+                let mut discard = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut discard).await;
+            }
+            let ip = peer_addr.ip().to_string();
+            let raw_name = query_param(path, "name")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Device ({ip})"));
+            let cid = query_param(path, "cid")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+            let status = if !cfg.require_approval {
+                QrAccessStatus::Approved
+            } else if let Some(lock) = &cfg.qr_clients {
+                let mut guard = lock.write().await;
+                let entry = guard.entry(cid.clone()).or_insert_with(|| QrClientRequest {
+                    client_id: cid.clone(),
+                    name: raw_name.clone(),
+                    ip: ip.clone(),
+                    status: QrAccessStatus::Pending,
+                });
+                if entry.name != raw_name && !raw_name.starts_with("Device (") {
+                    entry.name = raw_name;
+                }
+                entry.status
+            } else {
+                QrAccessStatus::Declined
+            };
+
+            let body = serde_json::json!({
+                "client_id": cid,
+                "status": status,
+                "require_approval": cfg.require_approval
+            })
+            .to_string();
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            tx.write_all(hdr.as_bytes()).await?;
+            tx.write_all(body.as_bytes()).await?;
+        }
+        ("GET", path) if path.starts_with("/api/access-status") => {
+            let cid = query_param(path, "cid").unwrap_or_default();
+            let status = if !cfg.require_approval {
+                QrAccessStatus::Approved
+            } else if let Some(lock) = &cfg.qr_clients {
+                let guard = lock.read().await;
+                guard
+                    .get(&cid)
+                    .map(|c| c.status)
+                    .unwrap_or(QrAccessStatus::Pending)
+            } else {
+                QrAccessStatus::Declined
+            };
+            let body = serde_json::json!({
+                "status": status,
+                "require_approval": cfg.require_approval
+            })
+            .to_string();
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            tx.write_all(hdr.as_bytes()).await?;
+            tx.write_all(body.as_bytes()).await?;
+        }
+        ("GET", path) if path == "/api/files" || path.starts_with("/api/files?") => {
+            if !is_client_approved(&cfg, path).await {
+                tx.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\nApproval pending").await?;
+                return Ok(());
+            }
             let mut names = Vec::new();
-            let mut entries = fs::read_dir(&cfg.shared_dir).await?;
-            while let Some(entry) = entries.next_entry().await? {
-                if let Ok(meta) = entry.metadata().await {
-                    if meta.is_file() {
-                        names.push(serde_json::json!({
-                            "name": entry.file_name().to_string_lossy(),
-                            "size": meta.len()
-                        }));
+            let explicit_list = if let Some(lock) = &cfg.explicit_files {
+                lock.read().await.clone()
+            } else {
+                Vec::new()
+            };
+
+            if !explicit_list.is_empty() {
+                for p in explicit_list {
+                    if let Ok(meta) = fs::metadata(&p).await {
+                        if meta.is_file() {
+                            if let Some(fname) = p.file_name() {
+                                names.push(serde_json::json!({
+                                    "name": fname.to_string_lossy(),
+                                    "size": meta.len()
+                                }));
+                            }
+                        }
+                    }
+                }
+            } else {
+                let mut entries = fs::read_dir(&cfg.shared_dir).await?;
+                while let Some(entry) = entries.next_entry().await? {
+                    if let Ok(meta) = entry.metadata().await {
+                        if meta.is_file() {
+                            names.push(serde_json::json!({
+                                "name": entry.file_name().to_string_lossy(),
+                                "size": meta.len()
+                            }));
+                        }
                     }
                 }
             }
@@ -108,20 +274,43 @@ async fn handle_http(stream: TcpStream, cfg: Arc<WebShareConfig>) -> std::io::Re
             tx.write_all(&body).await?;
         }
         ("GET", path) if path.starts_with("/download/") => {
-            let raw_name = url_decode(&path["/download/".len()..]);
-            if let Some(safe) = sanitize_relative_path(&raw_name) {
-                let full = cfg.shared_dir.join(safe);
-                if full.is_file() {
-                    let data = fs::read(&full).await?;
-                    let hdr = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        raw_name.replace('"', ""),
-                        data.len()
-                    );
-                    tx.write_all(hdr.as_bytes()).await?;
-                    tx.write_all(&data).await?;
-                    return Ok(());
+            if !is_client_approved(&cfg, path).await {
+                tx.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\nApproval pending").await?;
+                return Ok(());
+            }
+            let path_only = path.split('?').next().unwrap_or(path);
+            let raw_name = url_decode(&path_only["/download/".len()..]);
+            let mut target_file: Option<PathBuf> = None;
+
+            if let Some(lock) = &cfg.explicit_files {
+                let list = lock.read().await;
+                for p in list.iter() {
+                    if p.file_name().and_then(|n| n.to_str()) == Some(raw_name.as_str()) && p.is_file() {
+                        target_file = Some(p.clone());
+                        break;
+                    }
                 }
+            }
+
+            if target_file.is_none() {
+                if let Some(safe) = sanitize_relative_path(&raw_name) {
+                    let full = cfg.shared_dir.join(safe);
+                    if full.is_file() {
+                        target_file = Some(full);
+                    }
+                }
+            }
+
+            if let Some(full) = target_file {
+                let data = fs::read(&full).await?;
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    raw_name.replace('"', ""),
+                    data.len()
+                );
+                tx.write_all(hdr.as_bytes()).await?;
+                tx.write_all(&data).await?;
+                return Ok(());
             }
             tx.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found").await?;
         }
@@ -185,27 +374,97 @@ const INDEX_HTML: &str = r#"<!doctype html>
 </head>
 <body>
   <h1>BetterLocalSend Web Share</h1>
+  <div class="card" id="gateCard">
+    <h3>Sender Approval Required</h3>
+    <p id="gateStatus">Connecting to sender...</p>
+    <div style="display:flex;gap:8px;margin-top:10px;">
+      <input id="myName" placeholder="Your name (optional)" style="flex:1;padding:10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;" />
+      <button id="reqBtn" style="background:#38bdf8;color:#0f172a;border:none;padding:10px 16px;border-radius:8px;font-weight:700;cursor:pointer;">Request Access</button>
+    </div>
+  </div>
+  <div class="card" id="downloadCard" style="display:none;">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h3>Download Shared Files</h3>
+      <button id="dlAll" style="background:#38bdf8;color:#0f172a;border:none;padding:8px 14px;border-radius:8px;font-weight:700;cursor:pointer;">Download All</button>
+    </div>
+    <ul id="files"><li>Loading...</li></ul>
+  </div>
   <div class="card">
     <h3>Send Files to Host</h3>
     <div class="drop" id="drop">Drop files here or click to upload<input type="file" id="picker" multiple hidden /></div>
     <p id="status"></p>
-  </div>
-  <div class="card">
-    <h3>Download Shared Files</h3>
-    <ul id="files"><li>Loading...</li></ul>
   </div>
 <script>
 const listEl = document.getElementById('files');
 const statusEl = document.getElementById('status');
 const picker = document.getElementById('picker');
 const drop = document.getElementById('drop');
+const dlAll = document.getElementById('dlAll');
+const gateCard = document.getElementById('gateCard');
+const gateStatus = document.getElementById('gateStatus');
+const downloadCard = document.getElementById('downloadCard');
+const myName = document.getElementById('myName');
+const reqBtn = document.getElementById('reqBtn');
+let clientId = localStorage.getItem('bls_cid') || '';
+let currentItems = [];
+
+async function requestAccess() {
+  const name = encodeURIComponent(myName.value.trim());
+  const res = await fetch(`/api/request-access?cid=${encodeURIComponent(clientId)}&name=${name}`, { method: 'POST' });
+  const data = await res.json();
+  clientId = data.client_id;
+  localStorage.setItem('bls_cid', clientId);
+  updateGate(data.status);
+}
+
+function updateGate(st) {
+  if (st === 'approved') {
+    gateCard.style.display = 'none';
+    downloadCard.style.display = 'block';
+    loadFiles();
+  } else if (st === 'declined') {
+    gateCard.style.display = 'block';
+    downloadCard.style.display = 'none';
+    gateStatus.textContent = 'Access declined by sender.';
+  } else {
+    gateCard.style.display = 'block';
+    downloadCard.style.display = 'none';
+    gateStatus.textContent = 'Waiting for sender to approve your device...';
+  }
+}
+
+async function pollAccess() {
+  if (!clientId) {
+    await requestAccess();
+    return;
+  }
+  const res = await fetch(`/api/access-status?cid=${encodeURIComponent(clientId)}`);
+  const data = await res.json();
+  updateGate(data.status);
+}
+
 async function loadFiles() {
-  const res = await fetch('/api/files');
+  const res = await fetch(`/api/files?cid=${encodeURIComponent(clientId)}`);
+  if (!res.ok) return;
   const items = await res.json();
+  currentItems = items;
   listEl.innerHTML = items.length ? items.map(f =>
-    `<li><span>${f.name} (${(f.size/1024).toFixed(1)} KB)</span><a href="/download/${encodeURIComponent(f.name)}">Download</a></li>`
+    `<li><span>${f.name} (${(f.size/1024).toFixed(1)} KB)</span><a href="/download/${encodeURIComponent(f.name)}?cid=${encodeURIComponent(clientId)}">Download</a></li>`
   ).join('') : '<li>No shared files yet.</li>';
 }
+
+dlAll.onclick = async () => {
+  for (const f of currentItems) {
+    const a = document.createElement('a');
+    a.href = `/download/${encodeURIComponent(f.name)}?cid=${encodeURIComponent(clientId)}`;
+    a.download = f.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    await new Promise(r => setTimeout(r, 350));
+  }
+};
+reqBtn.onclick = requestAccess;
 async function uploadFiles(fileList) {
   for (const file of fileList) {
     statusEl.textContent = `Uploading ${file.name}...`;
@@ -218,7 +477,8 @@ drop.onclick = () => picker.click();
 picker.onchange = () => uploadFiles(picker.files);
 drop.ondragover = e => { e.preventDefault(); };
 drop.ondrop = e => { e.preventDefault(); uploadFiles(e.dataTransfer.files); };
-loadFiles();
+pollAccess();
+setInterval(pollAccess, 1200);
 </script>
 </body>
 </html>"#;

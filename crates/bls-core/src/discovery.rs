@@ -1,5 +1,6 @@
 use crate::network::physical_lan_ipv4s;
 use crate::protocol::{PeerInfo, DEFAULT_MULTICAST_ADDR, DEFAULT_PORT};
+use crate::transfer::BlsClient;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -14,8 +15,8 @@ pub struct DiscoveredPeer {
     pub last_seen: Instant,
 }
 
-/// Starts UDP multicast discovery: joins multicast explicitly on each physical LAN
-/// IPv4 interface so active VPN tunnels do not swallow LAN discovery packets.
+/// Starts hybrid LAN discovery (UDP Multicast + Global Broadcast + Subnet Broadcast)
+/// bound to physical LAN IPv4 interfaces so VPNs do not swallow discovery packets.
 pub async fn run_discovery(
     local_info: PeerInfo,
     peers: Arc<RwLock<HashMap<String, DiscoveredPeer>>>,
@@ -24,6 +25,7 @@ pub async fn run_discovery(
     let port = multicast_port.unwrap_or(DEFAULT_PORT);
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
     let socket = UdpSocket::bind(bind_addr).await?;
+    let _ = socket.set_broadcast(true);
     let multicast_ip: Ipv4Addr = DEFAULT_MULTICAST_ADDR.parse().expect("valid multicast IP");
 
     let lan_ifaces = physical_lan_ipv4s();
@@ -37,16 +39,26 @@ pub async fn run_discovery(
     let _ = socket.set_multicast_loop_v4(true);
 
     let socket = Arc::new(socket);
-    let target = SocketAddr::new(IpAddr::V4(multicast_ip), port);
+    let mut targets = vec![
+        SocketAddr::new(IpAddr::V4(multicast_ip), port),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), port),
+    ];
+    for ip in &lan_ifaces {
+        let oct = ip.octets();
+        let subnet_bcast = Ipv4Addr::new(oct[0], oct[1], oct[2], 255);
+        targets.push(SocketAddr::new(IpAddr::V4(subnet_bcast), port));
+    }
 
-    // Broadcaster task
+    // Broadcaster task (every 2s for fast discovery)
     let tx_socket = Arc::clone(&socket);
     let payload = serde_json::to_vec(&local_info).unwrap_or_default();
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(3));
+        let mut interval = tokio::time::interval(Duration::from_secs(2));
         loop {
             interval.tick().await;
-            let _ = tx_socket.send_to(&payload, target).await;
+            for t in &targets {
+                let _ = tx_socket.send_to(&payload, *t).await;
+            }
         }
     });
 
@@ -76,4 +88,61 @@ pub async fn run_discovery(
             }
         }
     }
+}
+
+/// Performs a fast parallel TCP `/24` subnet scan on `port` (180ms timeout per host).
+/// Works even on routers that block UDP multicast and broadcast.
+pub async fn fast_lan_scan(
+    port: u16,
+    peers: Arc<RwLock<HashMap<String, DiscoveredPeer>>>,
+    self_id: Option<&str>,
+) -> usize {
+    let lan_ifaces = physical_lan_ipv4s();
+    let mut handles = Vec::new();
+    let self_id_owned = self_id.map(|s| s.to_string());
+
+    for local_ip in lan_ifaces {
+        let oct = local_ip.octets();
+        for host in 1u8..=254u8 {
+            let ip = Ipv4Addr::new(oct[0], oct[1], oct[2], host);
+            if ip == local_ip {
+                continue;
+            }
+            let addr = SocketAddr::new(IpAddr::V4(ip), port);
+            let peers_ref = Arc::clone(&peers);
+            let sid = self_id_owned.clone();
+            handles.push(tokio::spawn(async move {
+                let client = BlsClient::default();
+                let res = tokio::time::timeout(
+                    Duration::from_millis(180),
+                    client.ping(addr),
+                )
+                .await;
+                if let Ok(Ok(info)) = res {
+                    if sid.as_deref() == Some(info.id.as_str()) {
+                        return 0usize;
+                    }
+                    let mut guard = peers_ref.write().await;
+                    guard.insert(
+                        info.id.clone(),
+                        DiscoveredPeer {
+                            info,
+                            ip: IpAddr::V4(ip),
+                            last_seen: Instant::now(),
+                        },
+                    );
+                    return 1usize;
+                }
+                0usize
+            }));
+        }
+    }
+
+    let mut found = 0usize;
+    for h in handles {
+        if let Ok(n) = h.await {
+            found += n;
+        }
+    }
+    found
 }

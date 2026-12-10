@@ -44,9 +44,30 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Generate Android runner
+      - name: Generate Android runner & configure LAN/storage permissions
         working-directory: app
-        run: flutter create --platforms=android --project-name better_localsend .
+        run: |
+          flutter create --platforms=android --project-name better_localsend .
+          python3 - <<'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p).read()
+          perms = """
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+              <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+              <uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
+          """
+          if "CHANGE_WIFI_MULTICAST_STATE" not in s:
+              s = s.replace("<application", perms + "\n    <application", 1)
+          open(p, "w").write(s)
+          PY
       - name: Build Rust FFI for Android ABIs
         run: |
           cargo ndk \
@@ -162,8 +183,118 @@ jobs:
             BetterLocalSend-windows-x64-setup.exe
             BetterLocalSend-windows-x86-cli.exe
 
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build Rust FFI staticlib for iOS
+        run: cargo build --release --target aarch64-apple-ios -p bls-ffi
+      - name: Generate iOS runner & configure Local Network permissions
+        working-directory: app
+        run: |
+          flutter create --platforms=ios --project-name better_localsend .
+          python3 - <<'PY'
+          import plistlib
+          p = "ios/Runner/Info.plist"
+          with open(p, "rb") as f:
+              pl = plistlib.load(f)
+          pl["NSLocalNetworkUsageDescription"] = "BetterLocalSend needs Local Network access to discover and transfer files with nearby devices."
+          pl["NSBonjourServices"] = ["_bls._tcp", "_bls._udp"]
+          pl["UIFileSharingEnabled"] = True
+          pl["LSSupportsOpeningDocumentsInPlace"] = True
+          with open(p, "wb") as f:
+              plistlib.dump(pl, f)
+          PY
+          flutter pub get
+          flutter build ios --release --no-codesign
+      - name: Link Rust staticlib & package unsigned IPA
+        run: |
+          xcodebuild \
+            -workspace app/ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build-ios \
+            CODE_SIGNING_ALLOWED=NO \
+            OTHER_LDFLAGS="\$(inherited) -force_load ${GITHUB_WORKSPACE}/target/aarch64-apple-ios/release/libbls_ffi.a"
+          mkdir -p Payload
+          cp -R build-ios/Build/Products/Release-iphoneos/Runner.app Payload/
+          zip -r BetterLocalSend-ios-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BetterLocalSend-ios
+          path: BetterLocalSend-ios-unsigned.ipa
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+      - name: Build Rust FFI & CLI
+        run: cargo build --release -p bls-ffi -p bls-cli
+      - name: Generate Linux runner & build GUI
+        working-directory: app
+        run: |
+          flutter create --platforms=linux --project-name better_localsend .
+          flutter pub get
+          flutter build linux --release
+      - name: Package Linux bundle (.tar.gz + .deb installer)
+        run: |
+          BUNDLE="app/build/linux/x64/release/bundle"
+          mkdir -p "$BUNDLE/lib"
+          cp target/release/libbls_ffi.so "$BUNDLE/lib/"
+          cp target/release/bls-cli "$BUNDLE/"
+          tar -czf BetterLocalSend-linux-x86_64.tar.gz -C "$BUNDLE" .
+
+          DEB_DIR="deb-pkg"
+          mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/opt/betterlocalsend" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications"
+          cp -r "$BUNDLE"/* "$DEB_DIR/opt/betterlocalsend/"
+          ln -s /opt/betterlocalsend/better_localsend "$DEB_DIR/usr/bin/betterlocalsend"
+          ln -s /opt/betterlocalsend/bls-cli "$DEB_DIR/usr/bin/bls-cli"
+          cat > "$DEB_DIR/DEBIAN/control" <<'EOF'
+          Package: betterlocalsend
+          Version: 0.2.0
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-3-0, liblzma5
+          Maintainer: Rick Sanchez <https://github.com/m4tinbeigi-official>
+          Description: Ultra-fast cross-platform local file transfer powered by Rust & Flutter
+          EOF
+          cat > "$DEB_DIR/usr/share/applications/betterlocalsend.desktop" <<'EOF'
+          [Desktop Entry]
+          Name=BetterLocalSend
+          Comment=Ultra-fast local network file transfer
+          Exec=/usr/bin/betterlocalsend
+          Terminal=false
+          Type=Application
+          Categories=Network;FileTransfer;
+          EOF
+          dpkg-deb --build "$DEB_DIR" BetterLocalSend-linux-amd64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BetterLocalSend-linux
+          path: |
+            BetterLocalSend-linux-x86_64.tar.gz
+            BetterLocalSend-linux-amd64.deb
+
   release:
-    needs: [rust-test, build-android, build-macos, build-windows]
+    needs: [rust-test, build-android, build-ios, build-macos, build-linux, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -176,7 +307,10 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/BetterLocalSend-android/BetterLocalSend-android.apk
+            artifacts/BetterLocalSend-ios/BetterLocalSend-ios-unsigned.ipa
             artifacts/BetterLocalSend-macos/BetterLocalSend-macos-apple-silicon.dmg
             artifacts/BetterLocalSend-macos/BetterLocalSend-macos-intel.dmg
+            artifacts/BetterLocalSend-linux/BetterLocalSend-linux-x86_64.tar.gz
+            artifacts/BetterLocalSend-linux/BetterLocalSend-linux-amd64.deb
             artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x64-setup.exe
             artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x86-cli.exe

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use bls_core::discovery::{run_discovery, DiscoveredPeer};
 use bls_core::protocol::{DeviceType, PeerInfo, DEFAULT_PORT};
-use bls_core::transfer::{BlsClient, BlsServer, ServerConfig};
+use bls_core::transfer::{BlsClient, BlsServer, ConflictMode, ServerConfig};
 use bls_core::web_share::{render_qr_terminal, serve_web_share, WebShareConfig};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -54,7 +54,8 @@ async fn main() -> Result<()> {
                 device_type: DeviceType::Cli,
                 port,
                 fingerprint: uuid::Uuid::new_v4().to_string(),
-                capabilities: vec!["parallel".into(), "zstd".into(), "batch".into(), "clipboard".into()],
+                capabilities: vec!["parallel".into(), "zstd".into(), "batch".into(), "clipboard".into(), "multipath".into()],
+                all_ips: bls_core::network::inspect_network_health().lan_ips,
             };
 
             let peers: Arc<RwLock<HashMap<String, DiscoveredPeer>>> =
@@ -68,6 +69,9 @@ async fn main() -> Result<()> {
                 local_info: info,
                 receive_dir: dir,
                 shared_dir: shared,
+                quick_save: true,
+                conflict_mode: ConflictMode::SkipIfHashMatches,
+                require_pin: None,
             }));
             let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
             server.serve(addr).await?;
@@ -135,6 +139,9 @@ async fn main() -> Result<()> {
                 WebShareConfig {
                     shared_dir: dir,
                     receive_dir: recv,
+                    explicit_files: None,
+                    qr_clients: None,
+                    require_approval: false,
                 },
             )
             .await?;

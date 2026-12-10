@@ -8,7 +8,7 @@ pub mod web_share;
 #[cfg(test)]
 mod tests {
     use crate::protocol::{DeviceType, PeerInfo};
-    use crate::transfer::{BlsClient, BlsServer, ServerConfig};
+    use crate::transfer::{BlsClient, BlsServer, ConflictMode, ServerConfig};
     use std::net::SocketAddr;
     use std::sync::Arc;
     use tokio::fs;
@@ -46,9 +46,13 @@ mod tests {
                 port: 0,
                 fingerprint: "fp-rx".into(),
                 capabilities: vec!["parallel".into(), "zstd".into(), "batch".into()],
+                all_ips: vec!["127.0.0.1".into()],
             },
             receive_dir: dst_dir.clone(),
             shared_dir: Some(shared_dir.clone()),
+            quick_save: true,
+            conflict_mode: ConflictMode::SkipIfHashMatches,
+            require_pin: None,
         }));
 
         // Bind to ephemeral port

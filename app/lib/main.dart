@@ -10,6 +10,74 @@ void main() {
   runApp(const BetterLocalSendApp());
 }
 
+enum QueueItemStatus { queued, sending, paused, completed, cancelled, error }
+
+enum ConflictMode { skipIfHashMatches, autoRename, overwrite }
+
+class TransferQueueItem {
+  TransferQueueItem({
+    required this.id,
+    required this.path,
+    required this.name,
+    this.status = QueueItemStatus.queued,
+    this.selected = false,
+    this.jobId,
+    this.progress = 0.0,
+    this.summary,
+    this.errorMessage,
+  });
+
+  final String id;
+  final String path;
+  final String name;
+  QueueItemStatus status;
+  bool selected;
+  int? jobId;
+  double progress;
+  String? summary;
+  String? errorMessage;
+}
+
+class TransferHistoryEntry {
+  TransferHistoryEntry({
+    required this.timestamp,
+    required this.target,
+    required this.fileName,
+    required this.status,
+    required this.detail,
+  });
+
+  final DateTime timestamp;
+  final String target;
+  final String fileName;
+  final QueueItemStatus status;
+  final String detail;
+}
+
+class RecipientTarget {
+  RecipientTarget({
+    required this.id,
+    required this.alias,
+    required this.addr,
+    this.status = QueueItemStatus.queued,
+    this.progress = 0.0,
+    this.currentFileIndex = 0,
+    this.totalFiles = 0,
+    this.summary,
+    this.jobId,
+  });
+
+  final String id;
+  final String alias;
+  final String addr;
+  QueueItemStatus status;
+  double progress;
+  int currentFileIndex;
+  int totalFiles;
+  String? summary;
+  int? jobId;
+}
+
 class BetterLocalSendApp extends StatefulWidget {
   const BetterLocalSendApp({super.key});
 
@@ -22,7 +90,8 @@ class _BetterLocalSendAppState extends State<BetterLocalSendApp> {
 
   void _toggleTheme() {
     setState(() {
-      _themeMode = _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+      _themeMode =
+          _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
     });
   }
 
@@ -102,24 +171,59 @@ class _HomeShellState extends State<HomeShell> {
   bool _quickSave = true;
   bool _favoritesOnly = false;
   bool _autoFinish = true;
-  final _aliasCtrl = TextEditingController(text: Platform.localHostname);
+  bool _keepAwake = true;
+  bool _adaptiveCompression = true;
+  bool _soundOnComplete = true;
+  ConflictMode _conflictMode = ConflictMode.skipIfHashMatches;
+  final _aliasCtrl = TextEditingController(
+      text: Platform.localHostname.trim().isEmpty
+          ? 'BetterLocalSend'
+          : Platform.localHostname.trim());
+  String? _avatarPath;
   final _recvDirCtrl = TextEditingController(text: _defaultDownloadsDir());
+  final _recvPinCtrl = TextEditingController();
 
-  // Send state
+  // Send & dynamic queue state
   final _targetCtrl = TextEditingController(text: '192.168.1.50:53318');
+  final _sendPinCtrl = TextEditingController();
   final _pathCtrl = TextEditingController();
+  final _clipCtrl = TextEditingController();
   double _streams = 12;
-  bool _sending = false;
-  Map<String, dynamic>? _lastSendResult;
+  int _chunkMb = 4;
+  bool _queueRunning = false;
+  bool _scanningLan = false;
+  String? _pingStatus;
+  List<Map<String, dynamic>> _peers = const [];
+  final Set<String> _favorites = {};
+  final Set<String> _promptedSessions = {};
+  final List<TransferQueueItem> _queue = [];
+  final List<RecipientTarget> _recipients = [];
+  bool _parallelBroadcast = true;
+  bool _broadcastRunning = false;
+  final List<TransferHistoryEntry> _history = [];
+  int _nextId = 1;
 
   // Web Share state
   bool _webShareRunning = false;
   final _webShareDirCtrl = TextEditingController(text: _defaultDownloadsDir());
 
   Timer? _healthTimer;
+  Timer? _incomingTimer;
 
   static String _defaultDownloadsDir() {
-    final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '.';
+    if (Platform.isAndroid) {
+      const androidDl = '/storage/emulated/0/Download';
+      if (Directory(androidDl).existsSync()) {
+        return '$androidDl/BetterLocalSend';
+      }
+      return '${Directory.systemTemp.path}/BetterLocalSend';
+    }
+    if (Platform.isIOS) {
+      final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+      return '$home/Documents/BetterLocalSend';
+    }
+    final home =
+        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '.';
     return '$home${Platform.pathSeparator}Downloads${Platform.pathSeparator}BetterLocalSend';
   }
 
@@ -129,44 +233,495 @@ class _HomeShellState extends State<HomeShell> {
     _bridge = BlsEngineBridge.tryOpen();
     _engineVersion = _bridge.engineVersion();
     _health = _bridge.networkHealth();
-    _healthTimer = Timer.periodic(const Duration(seconds: 6), (_) => _refreshHealth());
+    _loadProfile();
+    _bridge.startDiscovery(_currentAlias);
+    _peers = _bridge.discoveredPeers();
+    _healthTimer =
+        Timer.periodic(const Duration(seconds: 4), (_) => _refreshHealth());
+    _incomingTimer =
+        Timer.periodic(const Duration(seconds: 1), (_) => _pollIncoming());
+  }
+
+  String get _currentAlias {
+    final t = _aliasCtrl.text.trim();
+    if (t.isNotEmpty) return t;
+    final host = Platform.localHostname.trim();
+    return host.isNotEmpty ? host : 'BetterLocalSend';
+  }
+
+  File _profileFile() {
+    if (Platform.isAndroid) {
+      return File('${Directory.systemTemp.path}/.betterlocalsend_profile.json');
+    }
+    if (Platform.isIOS) {
+      final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+      return File('$home/Documents/.betterlocalsend_profile.json');
+    }
+    final home = Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '.';
+    return File('$home${Platform.pathSeparator}.betterlocalsend_profile.json');
+  }
+
+  void _loadProfile() {
+    try {
+      final f = _profileFile();
+      if (!f.existsSync()) return;
+      final data = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      final savedAlias = (data['alias'] as String?)?.trim();
+      final savedAvatar = (data['avatar_path'] as String?)?.trim();
+      if (savedAlias != null && savedAlias.isNotEmpty) {
+        _aliasCtrl.text = savedAlias;
+      }
+      if (savedAvatar != null &&
+          savedAvatar.isNotEmpty &&
+          File(savedAvatar).existsSync()) {
+        _avatarPath = savedAvatar;
+      }
+      final favs = data['favorites'];
+      if (favs is List) {
+        _favorites
+          ..clear()
+          ..addAll(favs.whereType<String>());
+      }
+    } catch (_) {}
+  }
+
+  void _saveProfile() {
+    try {
+      _profileFile().writeAsStringSync(jsonEncode({
+        'alias': _currentAlias,
+        'avatar_path': _avatarPath,
+        'favorites': _favorites.toList(),
+      }));
+    } catch (_) {}
+  }
+
+  Future<List<String>> _pickPathsNative({
+    required bool multiple,
+    required bool directoriesOnly,
+    bool imagesOnly = false,
+  }) async {
+    try {
+      if (Platform.isMacOS) {
+        final script = directoriesOnly
+            ? 'POSIX path of (choose folder with prompt "Select folder to send")'
+            : imagesOnly
+                ? 'POSIX path of (choose file of type {"public.image"} with prompt "Select profile photo")'
+                : multiple
+                    ? 'set fs to choose file with prompt "Select files or mobile apps (.apk, .ipa, ...)" with multiple selections allowed\nset out to ""\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out'
+                    : 'POSIX path of (choose file with prompt "Select file")';
+        final res = await Process.run('osascript', ['-e', script]);
+        if (res.exitCode != 0) return const [];
+        return res.stdout
+            .toString()
+            .split('\n')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+      if (Platform.isLinux) {
+        final args = <String>['--file-selection'];
+        if (directoriesOnly) args.add('--directory');
+        if (multiple && !directoriesOnly) args.addAll(['--multiple', '--separator=\n']);
+        if (imagesOnly) args.add('--file-filter=Images | *.png *.jpg *.jpeg *.webp');
+        final res = await Process.run('zenity', args);
+        if (res.exitCode != 0) return const [];
+        return res.stdout
+            .toString()
+            .split('\n')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+      if (Platform.isWindows) {
+        final ps = directoriesOnly
+            ? r'Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; if($d.ShowDialog() -eq "OK"){$d.SelectedPath}'
+            : imagesOnly
+                ? r'Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.OpenFileDialog; $f.Filter="Images|*.png;*.jpg;*.jpeg;*.webp"; if($f.ShowDialog() -eq "OK"){$f.FileName}'
+                : r'Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.OpenFileDialog; $f.Multiselect=$true; if($f.ShowDialog() -eq "OK"){$f.FileNames}';
+        final res = await Process.run('powershell', ['-NoProfile', '-Command', ps]);
+        if (res.exitCode != 0) return const [];
+        return res.stdout
+            .toString()
+            .split(RegExp(r'[\r\n]+'))
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<void> _pickAvatarPhoto() async {
+    final picked = await _pickPathsNative(
+      multiple: false,
+      directoriesOnly: false,
+      imagesOnly: true,
+    );
+    if (picked.isEmpty) return;
+    setState(() => _avatarPath = picked.first);
+    _saveProfile();
+    _showSnack('Profile photo updated');
+  }
+
+  Future<void> _browseAndQueueFiles() async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      await _openMobileFilePicker(directoriesOnly: false);
+      return;
+    }
+    final picked = await _pickPathsNative(multiple: true, directoriesOnly: false);
+    if (picked.isEmpty) {
+      _showSnack('No files selected (or paste paths directly).');
+      return;
+    }
+    _enqueuePathList(picked);
+  }
+
+  Future<void> _browseAndQueueFolder() async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      await _openMobileFilePicker(directoriesOnly: true);
+      return;
+    }
+    final picked = await _pickPathsNative(multiple: false, directoriesOnly: true);
+    if (picked.isEmpty) return;
+    _enqueuePathList(picked);
+  }
+
+  Future<void> _openMobileFilePicker({required bool directoriesOnly}) async {
+    var currentDir = Directory(_recvDirCtrl.text.trim());
+    if (!currentDir.existsSync()) {
+      currentDir = Directory(_defaultDownloadsDir());
+      if (!currentDir.existsSync()) {
+        currentDir = Directory.systemTemp;
+      }
+    }
+    final selected = <String>{};
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          List<FileSystemEntity> entries = [];
+          try {
+            entries = currentDir.listSync()
+              ..sort((a, b) => a.path.compareTo(b.path));
+          } catch (_) {}
+          return AlertDialog(
+            title: Text(directoriesOnly ? 'Select Folder' : 'Select Files / Apps'),
+            content: SizedBox(
+              width: 380,
+              height: 360,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Up',
+                        onPressed: () {
+                          setDlgState(() => currentDir = currentDir.parent);
+                        },
+                        icon: const Icon(Icons.arrow_upward_rounded),
+                      ),
+                      Expanded(
+                        child: Text(currentDir.path,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(ctx).textTheme.bodySmall),
+                      ),
+                    ],
+                  ),
+                  const Divider(),
+                  Expanded(
+                    child: entries.isEmpty
+                        ? const Center(child: Text('Folder is empty or inaccessible'))
+                        : ListView.builder(
+                            itemCount: entries.length,
+                            itemBuilder: (_, i) {
+                              final e = entries[i];
+                              final isDir = e is Directory;
+                              final name = e.path
+                                  .split(Platform.pathSeparator)
+                                  .where((s) => s.isNotEmpty)
+                                  .lastOrNull ??
+                                  e.path;
+                              final checked = selected.contains(e.path);
+                              return ListTile(
+                                dense: true,
+                                leading: Icon(isDir
+                                    ? Icons.folder_rounded
+                                    : _iconForPath(e.path)),
+                                title: Text(name, overflow: TextOverflow.ellipsis),
+                                trailing: (isDir && !directoriesOnly)
+                                    ? const Icon(Icons.chevron_right_rounded)
+                                    : Checkbox(
+                                        value: checked,
+                                        onChanged: (v) {
+                                          setDlgState(() {
+                                            if (v == true) {
+                                              selected.add(e.path);
+                                            } else {
+                                              selected.remove(e.path);
+                                            }
+                                          });
+                                        },
+                                      ),
+                                onTap: () {
+                                  if (isDir && !directoriesOnly) {
+                                    setDlgState(() => currentDir = e);
+                                  } else {
+                                    setDlgState(() {
+                                      if (checked) {
+                                        selected.remove(e.path);
+                                      } else {
+                                        selected.add(e.path);
+                                      }
+                                    });
+                                  }
+                                },
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  if (selected.isNotEmpty) {
+                    _enqueuePathList(selected.toList());
+                  }
+                },
+                child: Text('Add (${selected.length})'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _enqueuePathList(List<String> paths) {
+    setState(() {
+      for (final p in paths) {
+        final name =
+            p.split(Platform.pathSeparator).where((e) => e.isNotEmpty).lastOrNull ?? p;
+        _queue.add(
+          TransferQueueItem(
+            id: 'q_${_nextId++}',
+            path: p,
+            name: name,
+          ),
+        );
+      }
+    });
+    _showSnack('Added ${paths.length} item(s) to transfer queue.');
+  }
+
+  Widget _buildAvatarWidget({double radius = 16}) {
+    final path = _avatarPath;
+    if (path != null && File(path).existsSync()) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundImage: FileImage(File(path)),
+      );
+    }
+    return CircleAvatar(
+      radius: radius,
+      child: Icon(Icons.person_rounded, size: radius * 1.15),
+    );
+  }
+
+  Future<void> _openProfileDialog() async {
+    final nameCtrl = TextEditingController(text: _currentAlias);
+    final photoCtrl = TextEditingController(text: _avatarPath ?? '');
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Device Profile'),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildAvatarWidget(radius: 34),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: () async {
+                        await _pickAvatarPhoto();
+                        photoCtrl.text = _avatarPath ?? '';
+                        setDlgState(() {});
+                      },
+                      icon: const Icon(Icons.photo_library_rounded, size: 18),
+                      label: const Text('Choose Photo'),
+                    ),
+                    if (_avatarPath != null)
+                      TextButton(
+                        onPressed: () {
+                          setState(() => _avatarPath = null);
+                          photoCtrl.clear();
+                          _saveProfile();
+                          setDlgState(() {});
+                        },
+                        child: const Text('Remove'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Profile Name (Default: ${Platform.localHostname})',
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: photoCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Photo Path (optional)',
+                    hintText: '/path/to/avatar.png',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                nameCtrl.text = Platform.localHostname;
+              },
+              child: const Text('Use System Name'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                setState(() {
+                  _aliasCtrl.text = nameCtrl.text.trim().isEmpty
+                      ? Platform.localHostname
+                      : nameCtrl.text.trim();
+                  final p = photoCtrl.text.trim();
+                  _avatarPath = p.isNotEmpty && File(p).existsSync() ? p : null;
+                });
+                _saveProfile();
+                _bridge.startDiscovery(_currentAlias);
+                Navigator.of(ctx).pop();
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    photoCtrl.dispose();
   }
 
   @override
   void dispose() {
     _healthTimer?.cancel();
+    _incomingTimer?.cancel();
     _aliasCtrl.dispose();
     _recvDirCtrl.dispose();
+    _recvPinCtrl.dispose();
     _targetCtrl.dispose();
+    _sendPinCtrl.dispose();
     _pathCtrl.dispose();
+    _clipCtrl.dispose();
     _webShareDirCtrl.dispose();
     super.dispose();
+  }
+
+  void _syncReceiverPolicy() {
+    if (!_receiverRunning) return;
+    _bridge.setReceiverPolicy(
+      quickSave: _quickSave,
+      conflictMode: _conflictMode.index,
+      pin: _recvPinCtrl.text.trim(),
+    );
+  }
+
+  Future<void> _pollIncoming() async {
+    if (!mounted || !_receiverRunning || _quickSave) return;
+    final pending = _bridge.pendingIncoming();
+    for (final req in pending) {
+      final sid = req['session_id'] as String? ?? '';
+      if (sid.isEmpty || _promptedSessions.contains(sid)) continue;
+      _promptedSessions.add(sid);
+      final sender = req['sender_alias'] as String? ?? 'Unknown';
+      final count = req['file_count'] ?? 1;
+      final totalBytes = (req['total_bytes'] as num?)?.toInt() ?? 0;
+      final mb = (totalBytes / (1024 * 1024)).toStringAsFixed(2);
+      final names = (req['file_names'] as List?)?.join(', ') ?? '';
+
+      if (!mounted) return;
+      final accept = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: Text('Incoming Transfer from $sender'),
+          content: Text(
+            '$count file(s) • $mb MB\n$names',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Decline'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Accept'),
+            ),
+          ],
+        ),
+      );
+      _bridge.respondIncoming(sid, accept ?? false);
+    }
   }
 
   void _refreshHealth() {
     if (!mounted) return;
     setState(() {
       _health = _bridge.networkHealth();
+      _peers = _bridge.discoveredPeers();
     });
+  }
+
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   void _startReceiver() {
     final code = _bridge.startReceiver(
       '0.0.0.0:53318',
       _recvDirCtrl.text.trim(),
-      _aliasCtrl.text.trim().isEmpty ? 'BetterLocalSend' : _aliasCtrl.text.trim(),
+      _aliasCtrl.text.trim().isEmpty
+          ? 'BetterLocalSend'
+          : _aliasCtrl.text.trim(),
     );
     setState(() {
       _receiverRunning = code == 0;
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          code == 0
-              ? 'Receiver listening on port 53318 (12+ parallel streams ready)'
-              : 'Could not start receiver (FFI code $code)',
-        ),
-      ),
+    _syncReceiverPolicy();
+    _showSnack(
+      code == 0
+          ? 'Receiver listening on port 53318 (12+ parallel streams ready)'
+          : 'Could not start receiver (FFI code $code)',
     );
   }
 
@@ -178,29 +733,647 @@ class _HomeShellState extends State<HomeShell> {
     });
   }
 
-  Future<void> _sendNow() async {
-    final addr = _targetCtrl.text.trim();
-    final path = _pathCtrl.text.trim();
-    if (addr.isEmpty || path.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter target IP:port and a file or folder path.')),
-      );
+  void _addPathsToQueue() {
+    final raw = _pathCtrl.text.trim();
+    if (raw.isEmpty) {
+      _showSnack('Enter one or more file/folder paths (one per line or ; separated).');
       return;
     }
+    final parts = raw
+        .split(RegExp(r'[\n;]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return;
+
     setState(() {
-      _sending = true;
-      _lastSendResult = null;
+      for (final p in parts) {
+        final name = p.split(Platform.pathSeparator).where((e) => e.isNotEmpty).lastOrNull ?? p;
+        _queue.add(
+          TransferQueueItem(
+            id: 'q_${_nextId++}',
+            path: p,
+            name: name,
+          ),
+        );
+      }
+      _pathCtrl.clear();
     });
+    _showSnack('Added ${parts.length} item(s) to transfer queue.');
+    if (_queueRunning) {
+      // Active worker loop will automatically pick up newly queued items.
+      return;
+    }
+  }
+
+  Future<void> _startOrContinueQueue() async {
+    final addr = _targetCtrl.text.trim();
+    if (addr.isEmpty) {
+      _showSnack('Enter target device IP:Port first.');
+      return;
+    }
+    if (_pathCtrl.text.trim().isNotEmpty) {
+      _addPathsToQueue();
+    }
+    if (_queue.where((e) => e.status == QueueItemStatus.queued).isEmpty) {
+      _showSnack('No queued files to send.');
+      return;
+    }
+    if (_queueRunning) return;
+
+    setState(() => _queueRunning = true);
     final streams = _streams.round();
-    final raw = await Isolate.run(() {
+
+    while (mounted) {
+      final idx = _queue.indexWhere((e) => e.status == QueueItemStatus.queued);
+      if (idx == -1) break;
+
+      final item = _queue[idx];
+      final jobId = _bridge.startSendJobEx(
+        addr,
+        item.path,
+        alias: _currentAlias,
+        pin: _sendPinCtrl.text.trim(),
+        streams: streams,
+        useCompression: _adaptiveCompression,
+        chunkMb: _chunkMb,
+      );
+      if (jobId == 0) {
+        setState(() {
+          item.status = QueueItemStatus.error;
+          item.errorMessage = _bridge.isLoaded
+              ? 'Invalid target address ($addr)'
+              : 'Rust FFI library not loaded';
+          _history.insert(
+            0,
+            TransferHistoryEntry(
+              timestamp: DateTime.now(),
+              target: addr,
+              fileName: item.name,
+              status: item.status,
+              detail: item.errorMessage ?? 'Failed',
+            ),
+          );
+        });
+        continue;
+      }
+
+      setState(() {
+        item.jobId = jobId;
+        item.status = QueueItemStatus.sending;
+        item.errorMessage = null;
+      });
+
+      Map<String, dynamic> status = {'state': 'running'};
+      while (mounted) {
+        await Future.delayed(const Duration(milliseconds: 200));
+        status = _bridge.jobStatus(jobId);
+        if (status['state'] != 'running') break;
+        final pct = ((status['percent'] as num?) ?? 0).toDouble();
+        final liveMbps = ((status['live_mbps'] as num?) ?? 0).toStringAsFixed(1);
+        setState(() {
+          item.progress = (pct / 100.0).clamp(0.0, 1.0);
+          item.summary = '${pct.toStringAsFixed(0)}% • $liveMbps MB/s';
+        });
+      }
+
+      if (!mounted) break;
+      final stateStr = status['state'] as String? ?? 'error';
+      setState(() {
+        if (stateStr == 'done') {
+          item.status = QueueItemStatus.completed;
+          item.progress = 1.0;
+          final mbps = ((status['effective_mbps'] as num?) ?? 0).toStringAsFixed(2);
+          final filesSent = status['files_sent'] ?? 1;
+          final skipped = status['files_skipped'] ?? 0;
+          item.summary = '$filesSent sent, $skipped skipped • $mbps MB/s';
+        } else if (stateStr == 'paused') {
+          item.status = QueueItemStatus.paused;
+          item.summary = 'Paused (resume ready)';
+        } else if (stateStr == 'cancelled') {
+          item.status = QueueItemStatus.cancelled;
+          item.summary = 'Cancelled';
+        } else {
+          item.status = QueueItemStatus.error;
+          item.errorMessage = status['error'] as String? ?? 'Transfer failed';
+        }
+        _history.insert(
+          0,
+          TransferHistoryEntry(
+            timestamp: DateTime.now(),
+            target: addr,
+            fileName: item.name,
+            status: item.status,
+            detail: item.summary ?? item.errorMessage ?? stateStr,
+          ),
+        );
+      });
+    }
+
+    if (mounted) {
+      setState(() => _queueRunning = false);
+      if (_soundOnComplete) {
+        SystemSound.play(SystemSoundType.click);
+      }
+    }
+  }
+
+  void _pauseItem(TransferQueueItem item) {
+    if (item.status == QueueItemStatus.sending && item.jobId != null) {
+      _bridge.pauseJob(item.jobId!);
+    } else if (item.status == QueueItemStatus.queued) {
+      setState(() {
+        item.status = QueueItemStatus.paused;
+        item.summary = 'Paused before send';
+      });
+    }
+  }
+
+  void _resumeItem(TransferQueueItem item) {
+    if (item.status == QueueItemStatus.paused ||
+        item.status == QueueItemStatus.error) {
+      setState(() {
+        item.status = QueueItemStatus.queued;
+        item.errorMessage = null;
+        item.summary = null;
+      });
+      if (!_queueRunning) {
+        _startOrContinueQueue();
+      }
+    }
+  }
+
+  void _cancelItem(TransferQueueItem item) {
+    if (item.status == QueueItemStatus.sending && item.jobId != null) {
+      _bridge.cancelJob(item.jobId!);
+    } else if (item.status != QueueItemStatus.completed) {
+      setState(() {
+        item.status = QueueItemStatus.cancelled;
+        item.summary = 'Cancelled';
+      });
+    }
+  }
+
+  void _batchAction(String action) {
+    final selected = _queue.where((e) => e.selected).toList();
+    if (selected.isEmpty) {
+      _showSnack('Select at least one file in the queue first.');
+      return;
+    }
+    for (final item in selected) {
+      if (action == 'pause') _pauseItem(item);
+      if (action == 'resume') _resumeItem(item);
+      if (action == 'cancel') _cancelItem(item);
+    }
+    setState(() {
+      for (final item in selected) {
+        item.selected = false;
+      }
+    });
+  }
+
+  void _toggleSelectAll(bool selectAll) {
+    setState(() {
+      for (final item in _queue) {
+        item.selected = selectAll;
+      }
+    });
+  }
+
+  void _clearFinished() {
+    setState(() {
+      _queue.removeWhere((e) =>
+          e.status == QueueItemStatus.completed ||
+          e.status == QueueItemStatus.cancelled);
+    });
+  }
+
+  Future<void> _fastScanLan() async {
+    if (_scanningLan) return;
+    setState(() => _scanningLan = true);
+    final found = await Isolate.run(() {
       final b = BlsEngineBridge.tryOpen();
-      return b.sendPathBlocking(addr, path, streams: streams);
+      return b.fastScanLan(port: 53318);
     });
     if (!mounted) return;
     setState(() {
-      _sending = false;
-      _lastSendResult = jsonDecode(raw) as Map<String, dynamic>;
+      _scanningLan = false;
+      if (found.isNotEmpty) {
+        _peers = found;
+      }
     });
+    _showSnack('LAN scan finished: ${_peers.length} device(s) found');
+  }
+
+  void _addRecipient(String alias, String addr) {
+    final trimmed = addr.trim();
+    if (trimmed.isEmpty) return;
+    if (_recipients.any((r) => r.addr == trimmed)) {
+      _showSnack('$alias is already in recipients list.');
+      return;
+    }
+    setState(() {
+      _recipients.add(
+        RecipientTarget(
+          id: 'r_${_nextId++}',
+          alias: alias,
+          addr: trimmed,
+        ),
+      );
+    });
+    _showSnack('Added recipient: $alias');
+  }
+
+  void _prioritizeRecipient(RecipientTarget r) {
+    setState(() {
+      _recipients.remove(r);
+      _recipients.insert(0, r);
+      if (r.status == QueueItemStatus.paused) {
+        r.status = QueueItemStatus.queued;
+      }
+    });
+    _showSnack('${r.alias} moved to top priority (Send First)');
+  }
+
+  void _pauseRecipient(RecipientTarget r) {
+    if (r.status == QueueItemStatus.sending && r.jobId != null) {
+      _bridge.pauseJob(r.jobId!);
+    } else if (r.status == QueueItemStatus.queued) {
+      setState(() {
+        r.status = QueueItemStatus.paused;
+        r.summary = 'Paused';
+      });
+    }
+  }
+
+  void _resumeRecipient(RecipientTarget r) {
+    if (r.status == QueueItemStatus.paused ||
+        r.status == QueueItemStatus.error) {
+      setState(() {
+        r.status = QueueItemStatus.queued;
+        r.summary = null;
+      });
+      if (!_broadcastRunning) {
+        _startMultiRecipientBroadcast();
+      }
+    }
+  }
+
+  void _cancelRecipient(RecipientTarget r) {
+    if (r.status == QueueItemStatus.sending && r.jobId != null) {
+      _bridge.cancelJob(r.jobId!);
+    } else if (r.status != QueueItemStatus.completed) {
+      setState(() {
+        r.status = QueueItemStatus.cancelled;
+        r.summary = 'Cancelled';
+      });
+    }
+  }
+
+  Future<void> _sendFilesToRecipient(RecipientTarget r) async {
+    final files = _queue
+        .where((q) => q.status != QueueItemStatus.cancelled)
+        .toList();
+    if (files.isEmpty) return;
+
+    setState(() {
+      r.status = QueueItemStatus.sending;
+      r.totalFiles = files.length;
+      r.currentFileIndex = 0;
+      r.progress = 0.0;
+    });
+
+    final streams = _streams.round();
+    for (var i = 0; i < files.length; i++) {
+      if (!mounted) return;
+      if (r.status == QueueItemStatus.paused ||
+          r.status == QueueItemStatus.cancelled) {
+        return;
+      }
+      final f = files[i];
+      final jobId = _bridge.startSendJobEx(
+        r.addr,
+        f.path,
+        alias: _currentAlias,
+        pin: _sendPinCtrl.text.trim(),
+        streams: streams,
+        useCompression: _adaptiveCompression,
+        chunkMb: _chunkMb,
+      );
+      if (jobId == 0) {
+        setState(() {
+          r.status = QueueItemStatus.error;
+          r.summary = 'Invalid target or FFI not loaded';
+        });
+        return;
+      }
+      setState(() {
+        r.jobId = jobId;
+        r.currentFileIndex = i + 1;
+      });
+
+      Map<String, dynamic> status = {'state': 'running'};
+      while (mounted) {
+        await Future.delayed(const Duration(milliseconds: 200));
+        status = _bridge.jobStatus(jobId);
+        if (status['state'] != 'running') break;
+        final pct = ((status['percent'] as num?) ?? 0).toDouble();
+        final mbps = ((status['live_mbps'] as num?) ?? 0).toStringAsFixed(1);
+        setState(() {
+          r.progress = ((i + (pct / 100.0)) / files.length).clamp(0.0, 1.0);
+          r.summary = 'File ${i + 1}/${files.length} • ${pct.toStringAsFixed(0)}% • $mbps MB/s';
+        });
+      }
+
+      if (!mounted) return;
+      final st = status['state'] as String? ?? 'error';
+      if (st == 'paused') {
+        setState(() {
+          r.status = QueueItemStatus.paused;
+          r.summary = 'Paused at file ${i + 1}/${files.length}';
+        });
+        return;
+      }
+      if (st == 'cancelled') {
+        setState(() {
+          r.status = QueueItemStatus.cancelled;
+          r.summary = 'Cancelled';
+        });
+        return;
+      }
+      if (st != 'done') {
+        setState(() {
+          r.status = QueueItemStatus.error;
+          r.summary = status['error'] as String? ?? 'Failed';
+        });
+        return;
+      }
+    }
+
+    if (mounted) {
+      setState(() {
+        r.status = QueueItemStatus.completed;
+        r.progress = 1.0;
+        r.summary = 'All ${files.length} file(s) sent';
+        _history.insert(
+          0,
+          TransferHistoryEntry(
+            timestamp: DateTime.now(),
+            target: '${r.alias} (${r.addr})',
+            fileName: '${files.length} file(s)',
+            status: QueueItemStatus.completed,
+            detail: 'Broadcast complete',
+          ),
+        );
+      });
+    }
+  }
+
+  Future<void> _startMultiRecipientBroadcast() async {
+    if (_pathCtrl.text.trim().isNotEmpty) {
+      _addPathsToQueue();
+    }
+    if (_queue.where((q) => q.status != QueueItemStatus.cancelled).isEmpty) {
+      _showSnack('Add at least one file to the queue first.');
+      return;
+    }
+    if (_recipients.isEmpty && _targetCtrl.text.trim().isNotEmpty) {
+      _addRecipient('Target', _targetCtrl.text.trim());
+    }
+    if (_recipients.where((r) => r.status == QueueItemStatus.queued).isEmpty) {
+      _showSnack('No queued recipients.');
+      return;
+    }
+    if (_broadcastRunning) return;
+
+    setState(() => _broadcastRunning = true);
+    if (_parallelBroadcast) {
+      final active = _recipients
+          .where((r) => r.status == QueueItemStatus.queued)
+          .toList();
+      await Future.wait(active.map(_sendFilesToRecipient));
+    } else {
+      while (mounted) {
+        final nextIdx =
+            _recipients.indexWhere((r) => r.status == QueueItemStatus.queued);
+        if (nextIdx == -1) break;
+        await _sendFilesToRecipient(_recipients[nextIdx]);
+      }
+    }
+    if (mounted) {
+      setState(() => _broadcastRunning = false);
+      if (_soundOnComplete) SystemSound.play(SystemSoundType.click);
+    }
+  }
+
+  Future<void> _openInstantQrShare() async {
+    if (_pathCtrl.text.trim().isNotEmpty) {
+      _addPathsToQueue();
+    }
+    final paths = _queue
+        .where((q) => q.status != QueueItemStatus.cancelled)
+        .map((q) => q.path)
+        .toList();
+    if (paths.isEmpty) {
+      _showSnack('Select or add files first to generate an Instant QR.');
+      return;
+    }
+    _bridge.setQrShareFiles(paths);
+    if (!_webShareRunning) {
+      _startWebShare();
+    }
+    final hostIp =
+        _health.lanIps.isNotEmpty ? _health.lanIps.first : '127.0.0.1';
+    final url = 'http://$hostIp:8080';
+    final qr = _bridge.qrMatrix(url);
+    final size = (qr['size'] as num?)?.toInt() ?? 0;
+    final mods = (qr['modules'] as List?)?.cast<int>() ?? const <int>[];
+
+    if (!mounted) return;
+    Timer? pollTimer;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          pollTimer ??= Timer.periodic(const Duration(milliseconds: 800), (_) {
+            if (ctx.mounted) setDlgState(() {});
+          });
+          final visitors = _bridge.qrRequests();
+          return AlertDialog(
+            title: const Text('Instant QR Share (Approval Required)'),
+            content: SizedBox(
+              width: 400,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Scan this QR to request access to ${paths.length} file(s). Nobody can download until you approve them below.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 14),
+                    if (size > 0 && mods.length == size * size)
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: CustomPaint(
+                          size: const Size(175, 175),
+                          painter: _QrPainter(size: size, modules: mods),
+                        ),
+                      )
+                    else
+                      const Text('QR unavailable (FFI not loaded)'),
+                    const SizedBox(height: 10),
+                    SelectableText(
+                      url,
+                      style: const TextStyle(
+                          fontFamily: 'monospace', fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 14),
+                    const Divider(),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'People Requesting to Receive (${visitors.length})',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    if (visitors.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text('Waiting for someone to scan the QR...'),
+                      )
+                    else
+                      ...visitors.map((v) {
+                        final cid = v['client_id'] as String? ?? '';
+                        final name = v['name'] as String? ?? 'Device';
+                        final ip = v['ip'] as String? ?? '';
+                        final st = v['status'] as String? ?? 'pending';
+                        return ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(
+                            st == 'approved'
+                                ? Icons.check_circle_rounded
+                                : st == 'declined'
+                                    ? Icons.block_rounded
+                                    : Icons.hourglass_top_rounded,
+                            color: st == 'approved'
+                                ? Colors.green
+                                : st == 'declined'
+                                    ? Colors.red
+                                    : Colors.orange,
+                          ),
+                          title: Text(name, overflow: TextOverflow.ellipsis),
+                          subtitle: Text('$ip • ${st.toUpperCase()}'),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (st != 'approved')
+                                IconButton(
+                                  tooltip: 'Approve',
+                                  onPressed: () {
+                                    _bridge.respondQrClient(cid, true);
+                                    setDlgState(() {});
+                                  },
+                                  icon: const Icon(Icons.check_rounded,
+                                      color: Colors.green),
+                                ),
+                              if (st != 'declined')
+                                IconButton(
+                                  tooltip: 'Decline',
+                                  onPressed: () {
+                                    _bridge.respondQrClient(cid, false);
+                                    setDlgState(() {});
+                                  },
+                                  icon: const Icon(Icons.close_rounded,
+                                      color: Colors.red),
+                                ),
+                            ],
+                          ),
+                        );
+                      }),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: url));
+                  _showSnack('Link copied: $url');
+                },
+                child: const Text('Copy Link'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Done'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    pollTimer?.cancel();
+  }
+
+  Future<void> _pingTarget() async {
+    final addr = _targetCtrl.text.trim();
+    if (addr.isEmpty) return;
+    setState(() => _pingStatus = 'Pinging $addr...');
+    final res = await Isolate.run(() {
+      final b = BlsEngineBridge.tryOpen();
+      return b.pingPeer(addr);
+    });
+    if (!mounted) return;
+    setState(() {
+      if (res['ok'] == true) {
+        final peer = res['peer'] as Map<String, dynamic>?;
+        _pingStatus = 'Reachable: ${peer?['alias'] ?? addr} (${peer?['device_type'] ?? 'Peer'})';
+      } else {
+        _pingStatus = 'Unreachable: ${res['error']}';
+      }
+    });
+  }
+
+  Future<void> _sendClipboard() async {
+    final addr = _targetCtrl.text.trim();
+    var text = _clipCtrl.text.trim();
+    if (text.isEmpty) {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      text = data?.text?.trim() ?? '';
+    }
+    if (addr.isEmpty || text.isEmpty) {
+      _showSnack('Enter target IP:Port and clipboard text.');
+      return;
+    }
+    final alias = _aliasCtrl.text.trim().isEmpty ? 'BetterLocalSend' : _aliasCtrl.text.trim();
+    final res = await Isolate.run(() {
+      final b = BlsEngineBridge.tryOpen();
+      return b.syncClipboard(addr, text, alias);
+    });
+    _showSnack(res['ok'] == true
+        ? 'Clipboard synced to $addr'
+        : 'Clipboard sync failed: ${res['error']}');
+  }
+
+  Future<void> _openExternalUrl(String url) async {
+    try {
+      if (Platform.isMacOS) {
+        await Process.run('open', [url]);
+      } else if (Platform.isLinux) {
+        await Process.run('xdg-open', [url]);
+      } else if (Platform.isWindows) {
+        await Process.run('cmd', ['/c', 'start', url]);
+      }
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: url));
+      _showSnack('Copied link: $url');
+    }
   }
 
   @override
@@ -211,19 +1384,24 @@ class _HomeShellState extends State<HomeShell> {
       _buildReceiveView(context),
       _buildWebShareView(context),
       _buildNetworkAndSettingsView(context),
+      _buildAboutCreatorView(context),
     ];
 
     return Scaffold(
       appBar: AppBar(
         title: Row(
           children: [
-            const Text('BetterLocalSend', style: TextStyle(fontWeight: FontWeight.w700)),
+            const Text('BetterLocalSend',
+                style: TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(width: 10),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(6),
-                color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.14),
+                color: Theme.of(context)
+                    .colorScheme
+                    .primary
+                    .withValues(alpha: 0.14),
               ),
               child: Text(
                 'v0.2.0',
@@ -237,15 +1415,31 @@ class _HomeShellState extends State<HomeShell> {
           ],
         ),
         actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: ActionChip(
+              avatar: _buildAvatarWidget(radius: 12),
+              label: Text(
+                _currentAlias,
+                overflow: TextOverflow.ellipsis,
+              ),
+              tooltip: 'Edit profile name & photo',
+              onPressed: _openProfileDialog,
+            ),
+          ),
           IconButton(
-            tooltip: 'Refresh network & VPN check',
+            tooltip: 'Refresh network & peers',
             onPressed: _refreshHealth,
             icon: const Icon(Icons.refresh_rounded),
           ),
           IconButton(
-            tooltip: widget.isDark ? 'Switch to light theme' : 'Switch to dark theme',
+            tooltip: widget.isDark
+                ? 'Switch to light theme'
+                : 'Switch to dark theme',
             onPressed: widget.onToggleTheme,
-            icon: Icon(widget.isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
+            icon: Icon(widget.isDark
+                ? Icons.light_mode_rounded
+                : Icons.dark_mode_rounded),
           ),
           const SizedBox(width: 8),
         ],
@@ -258,22 +1452,30 @@ class _HomeShellState extends State<HomeShell> {
               onDestinationSelected: (i) => setState(() => _tabIndex = i),
               labelType: NavigationRailLabelType.all,
               destinations: const [
-                NavigationRailDestination(icon: Icon(Icons.bolt_rounded), label: Text('Send')),
-                NavigationRailDestination(icon: Icon(Icons.download_rounded), label: Text('Receive')),
-                NavigationRailDestination(icon: Icon(Icons.language_rounded), label: Text('Web Share')),
-                NavigationRailDestination(icon: Icon(Icons.tune_rounded), label: Text('Network')),
+                NavigationRailDestination(
+                    icon: Icon(Icons.bolt_rounded), label: Text('Send')),
+                NavigationRailDestination(
+                    icon: Icon(Icons.download_rounded), label: Text('Receive')),
+                NavigationRailDestination(
+                    icon: Icon(Icons.language_rounded),
+                    label: Text('Web Share')),
+                NavigationRailDestination(
+                    icon: Icon(Icons.tune_rounded), label: Text('Network')),
+                NavigationRailDestination(
+                    icon: Icon(Icons.person_rounded), label: Text('Creator')),
               ],
             ),
           Expanded(
             child: Column(
               children: [
-                if (_health.vpnDetected || _health.warningMessage != null) _buildVpnBanner(context),
+                if (_health.vpnDetected || _health.warningMessage != null)
+                  _buildVpnBanner(context),
                 Expanded(
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.all(20),
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 780),
+                        constraints: const BoxConstraints(maxWidth: 820),
                         child: pages[_tabIndex],
                       ),
                     ),
@@ -290,10 +1492,16 @@ class _HomeShellState extends State<HomeShell> {
               selectedIndex: _tabIndex,
               onDestinationSelected: (i) => setState(() => _tabIndex = i),
               destinations: const [
-                NavigationDestination(icon: Icon(Icons.bolt_rounded), label: 'Send'),
-                NavigationDestination(icon: Icon(Icons.download_rounded), label: 'Receive'),
-                NavigationDestination(icon: Icon(Icons.language_rounded), label: 'Web Share'),
-                NavigationDestination(icon: Icon(Icons.tune_rounded), label: 'Network'),
+                NavigationDestination(
+                    icon: Icon(Icons.bolt_rounded), label: 'Send'),
+                NavigationDestination(
+                    icon: Icon(Icons.download_rounded), label: 'Receive'),
+                NavigationDestination(
+                    icon: Icon(Icons.language_rounded), label: 'Web Share'),
+                NavigationDestination(
+                    icon: Icon(Icons.tune_rounded), label: 'Network'),
+                NavigationDestination(
+                    icon: Icon(Icons.person_rounded), label: 'Creator'),
               ],
             ),
     );
@@ -301,8 +1509,12 @@ class _HomeShellState extends State<HomeShell> {
 
   Widget _buildVpnBanner(BuildContext context) {
     final isVpn = _health.vpnDetected;
-    final bg = isVpn ? const Color(0xFF451A03) : Theme.of(context).colorScheme.surfaceContainerHighest;
-    final fg = isVpn ? const Color(0xFFFDE68A) : Theme.of(context).colorScheme.onSurface;
+    final bg = isVpn
+        ? const Color(0xFF451A03)
+        : Theme.of(context).colorScheme.surfaceContainerHighest;
+    final fg = isVpn
+        ? const Color(0xFFFDE68A)
+        : Theme.of(context).colorScheme.onSurface;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
@@ -317,12 +1529,14 @@ class _HomeShellState extends State<HomeShell> {
           Expanded(
             child: Text(
               _health.warningMessage ?? 'VPN active.',
-              style: TextStyle(color: fg, fontSize: 13, fontWeight: FontWeight.w500),
+              style: TextStyle(
+                  color: fg, fontSize: 13, fontWeight: FontWeight.w500),
             ),
           ),
           TextButton(
             onPressed: _refreshHealth,
-            child: Text('Recheck', style: TextStyle(color: fg, fontWeight: FontWeight.w700)),
+            child: Text('Recheck',
+                style: TextStyle(color: fg, fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -330,6 +1544,14 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Widget _buildSendView(BuildContext context) {
+    final selectedCount = _queue.where((e) => e.selected).length;
+    final queuedCount =
+        _queue.where((e) => e.status == QueueItemStatus.queued).length;
+    final pausedCount =
+        _queue.where((e) => e.status == QueueItemStatus.paused).length;
+    final doneCount =
+        _queue.where((e) => e.status == QueueItemStatus.completed).length;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -339,34 +1561,221 @@ class _HomeShellState extends State<HomeShell> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('High-Speed Multi-Stream Send', style: Theme.of(context).textTheme.titleLarge),
+                Text('High-Speed Multi-Stream Send',
+                    style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 6),
                 Text(
-                  'Splits large files into 4 MiB chunks across parallel TCP streams, batches small files into one stream, and uses adaptive Zstd + BLAKE3.',
+                  'Add files at any time—even mid-transfer. Pause or cancel individual files or selected batches.',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                 ),
-                const SizedBox(height: 20),
-                TextField(
-                  controller: _targetCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Target Device (IP:Port)',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.devices_rounded),
+                const SizedBox(height: 16),
+                if (_favorites.isNotEmpty) ...[
+                  Text('Favorite Targets',
+                      style: Theme.of(context).textTheme.labelLarge),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _favorites.map((addr) {
+                      return InputChip(
+                        avatar: const Icon(Icons.star_rounded, size: 16),
+                        label: Text(addr),
+                        onPressed: () => setState(() => _targetCtrl.text = addr),
+                        onDeleted: () {
+                          setState(() => _favorites.remove(addr));
+                          _saveProfile();
+                        },
+                      );
+                    }).toList(),
                   ),
+                  const SizedBox(height: 12),
+                ],
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Discovered LAN Devices (${_peers.length})',
+                        style: Theme.of(context).textTheme.labelLarge),
+                    TextButton.icon(
+                      onPressed: _scanningLan ? null : _fastScanLan,
+                      icon: _scanningLan
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.radar_rounded, size: 18),
+                      label: Text(_scanningLan ? 'Scanning...' : 'Fast Scan LAN'),
+                    ),
+                  ],
                 ),
+                if (_peers.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _peers.map((p) {
+                      final port = p['port'] ?? 53318;
+                      final primary = '${p['ip']}:$port';
+                      final allIps = (p['all_ips'] as List?)
+                              ?.whereType<String>()
+                              .where((ip) => ip.isNotEmpty)
+                              .toList() ??
+                          const <String>[];
+                      final multiTarget = allIps.length > 1
+                          ? allIps.map((ip) => '$ip:$port').join(', ')
+                          : primary;
+                      final dtype = (p['device_type'] as String? ?? '');
+                      final isFav = _favorites.contains(primary);
+                      return InputChip(
+                        avatar: Icon(_iconForDeviceType(dtype), size: 16),
+                        label: Text(allIps.length > 1
+                            ? '${p['alias']} ($dtype • ${allIps.length} links)'
+                            : '${p['alias']} ($dtype • $primary)'),
+                        selected: _targetCtrl.text.trim() == multiTarget ||
+                            _targetCtrl.text.trim() == primary,
+                        onPressed: () =>
+                            setState(() => _targetCtrl.text = multiTarget),
+                        deleteIcon: Icon(
+                          isFav ? Icons.star_rounded : Icons.star_border_rounded,
+                          size: 16,
+                        ),
+                        deleteButtonTooltipMessage:
+                            isFav ? 'Remove favorite' : 'Add to favorites',
+                        onDeleted: () {
+                          setState(() {
+                            if (isFav) {
+                              _favorites.remove(primary);
+                            } else {
+                              _favorites.add(primary);
+                            }
+                          });
+                          _saveProfile();
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: TextField(
+                        controller: _targetCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Target(s) (IP:Port, comma-separated = Multi-Link)',
+                          border: OutlineInputBorder(),
+                          prefixIcon: Icon(Icons.devices_rounded),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: TextField(
+                        controller: _sendPinCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: 'PIN (optional)',
+                          border: OutlineInputBorder(),
+                          prefixIcon: Icon(Icons.lock_outline_rounded),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      height: 54,
+                      child: OutlinedButton.icon(
+                        onPressed: _pingTarget,
+                        icon: const Icon(Icons.network_ping_rounded),
+                        label: const Text('Ping'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      height: 54,
+                      child: FilledButton.tonalIcon(
+                        onPressed: () =>
+                            _addRecipient('Device', _targetCtrl.text.trim()),
+                        icon: const Icon(Icons.person_add_alt_1_rounded),
+                        label: const Text('Add'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_pingStatus != null) ...[
+                  const SizedBox(height: 6),
+                  Text(_pingStatus!,
+                      style: Theme.of(context).textTheme.bodySmall),
+                ],
                 const SizedBox(height: 14),
                 TextField(
                   controller: _pathCtrl,
+                  maxLines: 2,
+                  minLines: 1,
                   decoration: const InputDecoration(
-                    labelText: 'File or Folder Path',
-                    hintText: '/Users/you/Movies/clip.mp4',
+                    labelText: 'File, Mobile App (.apk/.ipa/.aab), or Folder Path(s)',
+                    hintText: 'Paste paths or use Browse buttons below',
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.folder_open_rounded),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: _browseAndQueueFiles,
+                      icon: const Icon(Icons.file_open_rounded, size: 18),
+                      label: const Text('Browse Files (Apps, Media, Any)'),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: _browseAndQueueFolder,
+                      icon: const Icon(Icons.create_new_folder_rounded, size: 18),
+                      label: const Text('Browse Folder'),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: _openInstantQrShare,
+                      icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                      label: const Text('Instant QR for Selected Files'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _addPathsToQueue,
+                        icon: const Icon(Icons.playlist_add_rounded),
+                        label: Text(_queueRunning
+                            ? 'Add More to Active Queue'
+                            : 'Add to Queue'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _queueRunning ? null : _startOrContinueQueue,
+                        icon: _queueRunning
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.send_rounded),
+                        label: Text(_queueRunning
+                            ? 'Sending Queue...'
+                            : 'Start / Resume Queue'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -384,59 +1793,413 @@ class _HomeShellState extends State<HomeShell> {
                   label: '${_streams.round()} streams',
                   onChanged: (v) => setState(() => _streams = v),
                 ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: FilledButton.icon(
-                    onPressed: _sending ? null : _sendNow,
-                    icon: _sending
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send_rounded),
-                    label: Text(_sending ? 'Transferring...' : 'Send at Max Speed'),
-                  ),
+                Row(
+                  children: [
+                    const Text('Chunk Size: ',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: const Text('4 MiB'),
+                      selected: _chunkMb == 4,
+                      onSelected: (_) => setState(() => _chunkMb = 4),
+                    ),
+                    const SizedBox(width: 6),
+                    ChoiceChip(
+                      label: const Text('8 MiB'),
+                      selected: _chunkMb == 8,
+                      onSelected: (_) => setState(() => _chunkMb = 8),
+                    ),
+                    const SizedBox(width: 6),
+                    ChoiceChip(
+                      label: const Text('16 MiB'),
+                      selected: _chunkMb == 16,
+                      onSelected: (_) => setState(() => _chunkMb = 16),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
         ),
-        if (_lastSendResult != null) ...[
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: _lastSendResult!['ok'] == true
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Transfer Complete',
-                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Files sent: ${_lastSendResult!['files_sent']} | Skipped (BLAKE3 match): ${_lastSendResult!['files_skipped']}',
-                        ),
-                        Text(
-                          'Speed: ${(_lastSendResult!['effective_mbps'] as num).toStringAsFixed(2)} MB/s | Time: ${(_lastSendResult!['duration_secs'] as num).toStringAsFixed(2)}s',
-                        ),
-                      ],
-                    )
-                  : Text(
-                      'Transfer failed: ${_lastSendResult!['error']}',
-                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Multi-Recipient Broadcast (${_recipients.length})',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 15),
+                      ),
                     ),
+                    if (_peers.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: () {
+                          for (final p in _peers) {
+                            final port = p['port'] ?? 53318;
+                            _addRecipient(
+                                '${p['alias'] ?? 'Peer'}', '${p['ip']}:$port');
+                          }
+                        },
+                        icon: const Icon(Icons.group_add_rounded, size: 18),
+                        label: const Text('Add All LAN'),
+                      ),
+                    if (_recipients.isNotEmpty)
+                      FilledButton.icon(
+                        onPressed: _broadcastRunning
+                            ? null
+                            : _startMultiRecipientBroadcast,
+                        icon: _broadcastRunning
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.campaign_rounded, size: 18),
+                        label: Text(
+                            _broadcastRunning ? 'Broadcasting...' : 'Send to All'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_parallelBroadcast
+                      ? 'Mode: Simultaneous (send to everyone at once)'
+                      : 'Mode: Priority Order (send to top person first)'),
+                  value: _parallelBroadcast,
+                  onChanged: (v) => setState(() => _parallelBroadcast = v),
+                ),
+                if (_recipients.isEmpty)
+                  Text(
+                    'Tap "Add" next to Target(s) or "Add All LAN" to send files to multiple people simultaneously or in priority order.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else
+                  ..._recipients.asMap().entries.map((entry) {
+                    final idx = entry.key;
+                    final r = entry.value;
+                    final (stText, stColor) = switch (r.status) {
+                      QueueItemStatus.queued => ('Waiting', Colors.blueGrey),
+                      QueueItemStatus.sending => ('Sending...', Colors.orange),
+                      QueueItemStatus.paused => ('Paused', Colors.amber),
+                      QueueItemStatus.completed => ('Done', Colors.green),
+                      QueueItemStatus.cancelled => ('Cancelled', Colors.grey),
+                      QueueItemStatus.error =>
+                        ('Error', Theme.of(context).colorScheme.error),
+                    };
+                    return Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border:
+                            Border.all(color: Theme.of(context).dividerColor),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 12,
+                                child: Text('${idx + 1}',
+                                    style: const TextStyle(fontSize: 11)),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('${r.alias} (${r.addr})',
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w600),
+                                        overflow: TextOverflow.ellipsis),
+                                    if (r.summary != null)
+                                      Text(r.summary!,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                  color: stColor.withValues(alpha: 0.16),
+                                ),
+                                child: Text(stText,
+                                    style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: stColor)),
+                              ),
+                              if (idx > 0)
+                                IconButton(
+                                  tooltip: 'Send First (Top Priority)',
+                                  onPressed: () => _prioritizeRecipient(r),
+                                  icon: const Icon(
+                                      Icons.vertical_align_top_rounded,
+                                      size: 20),
+                                ),
+                              if (r.status == QueueItemStatus.queued ||
+                                  r.status == QueueItemStatus.sending)
+                                IconButton(
+                                  tooltip: 'Pause for this person',
+                                  onPressed: () => _pauseRecipient(r),
+                                  icon: const Icon(
+                                      Icons.pause_circle_outline_rounded,
+                                      size: 20),
+                                ),
+                              if (r.status == QueueItemStatus.paused ||
+                                  r.status == QueueItemStatus.error)
+                                IconButton(
+                                  tooltip: 'Resume for this person',
+                                  onPressed: () => _resumeRecipient(r),
+                                  icon: const Icon(
+                                      Icons.play_circle_outline_rounded,
+                                      size: 20),
+                                ),
+                              if (r.status != QueueItemStatus.completed &&
+                                  r.status != QueueItemStatus.cancelled)
+                                IconButton(
+                                  tooltip: 'Cancel for this person',
+                                  onPressed: () => _cancelRecipient(r),
+                                  icon:
+                                      const Icon(Icons.cancel_outlined, size: 20),
+                                ),
+                              IconButton(
+                                tooltip: 'Remove',
+                                onPressed: () =>
+                                    setState(() => _recipients.remove(r)),
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                              ),
+                            ],
+                          ),
+                          if (r.status == QueueItemStatus.sending) ...[
+                            const SizedBox(height: 6),
+                            LinearProgressIndicator(
+                              value: r.progress > 0 ? r.progress : null,
+                              minHeight: 4,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }),
+              ],
             ),
           ),
-        ],
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Transfer Queue (${_queue.length})  •  Queued: $queuedCount  Paused: $pausedCount  Done: $doneCount',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 15),
+                      ),
+                    ),
+                    if (_queue.isNotEmpty)
+                      TextButton(
+                        onPressed: () =>
+                            _toggleSelectAll(selectedCount < _queue.length),
+                        child: Text(selectedCount < _queue.length
+                            ? 'Select All'
+                            : 'Deselect All'),
+                      ),
+                    if (_queue.isNotEmpty)
+                      TextButton(
+                        onPressed: _clearFinished,
+                        child: const Text('Clear Finished'),
+                      ),
+                  ],
+                ),
+                if (selectedCount > 0) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () => _batchAction('pause'),
+                        icon: const Icon(Icons.pause_rounded, size: 18),
+                        label: Text('Pause Selected ($selectedCount)'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: () => _batchAction('resume'),
+                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                        label: Text('Resume Selected ($selectedCount)'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: () => _batchAction('cancel'),
+                        icon: const Icon(Icons.cancel_rounded, size: 18),
+                        label: Text('Cancel Selected ($selectedCount)'),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 10),
+                if (_queue.isEmpty)
+                  Text(
+                    'Queue is empty. Add files above to send individually or in bulk.',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                  )
+                else
+                  ..._queue.map((item) => _buildQueueItemRow(context, item)),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Live Clipboard Sync',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _clipCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Text to send (leave empty to use OS clipboard)',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      height: 54,
+                      child: FilledButton.tonalIcon(
+                        onPressed: _sendClipboard,
+                        icon: const Icon(Icons.content_paste_go_rounded),
+                        label: const Text('Sync'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }
 
+  Widget _buildQueueItemRow(BuildContext context, TransferQueueItem item) {
+    final (statusText, statusColor) = switch (item.status) {
+      QueueItemStatus.queued => ('Queued', Colors.blueGrey),
+      QueueItemStatus.sending => ('Sending...', Colors.orange),
+      QueueItemStatus.paused => ('Paused', Colors.amber),
+      QueueItemStatus.completed => ('Completed', Colors.green),
+      QueueItemStatus.cancelled => ('Cancelled', Colors.grey),
+      QueueItemStatus.error => ('Error', Theme.of(context).colorScheme.error),
+    };
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Row(
+        children: [
+          Checkbox(
+            value: item.selected,
+            onChanged: (v) => setState(() => item.selected = v ?? false),
+          ),
+          Icon(_iconForPath(item.path), size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(item.name,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis),
+                Text(
+                  item.errorMessage ?? item.summary ?? item.path,
+                  style: Theme.of(context).textTheme.bodySmall,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (item.status == QueueItemStatus.sending) ...[
+                  const SizedBox(height: 5),
+                  LinearProgressIndicator(
+                    value: item.progress > 0 ? item.progress : null,
+                    minHeight: 4,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: statusColor.withValues(alpha: 0.16),
+            ),
+            child: Text(statusText,
+                style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: statusColor)),
+          ),
+          if (item.status == QueueItemStatus.queued ||
+              item.status == QueueItemStatus.sending)
+            IconButton(
+              tooltip: 'Pause / Stop this file',
+              onPressed: () => _pauseItem(item),
+              icon: const Icon(Icons.pause_circle_outline_rounded),
+            ),
+          if (item.status == QueueItemStatus.paused ||
+              item.status == QueueItemStatus.error)
+            IconButton(
+              tooltip: 'Resume this file',
+              onPressed: () => _resumeItem(item),
+              icon: const Icon(Icons.play_circle_outline_rounded),
+            ),
+          if (item.status != QueueItemStatus.completed &&
+              item.status != QueueItemStatus.cancelled)
+            IconButton(
+              tooltip: 'Cancel this file',
+              onPressed: () => _cancelItem(item),
+              icon: const Icon(Icons.cancel_outlined),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildReceiveView(BuildContext context) {
-    final lanText = _health.lanIps.isEmpty ? 'No LAN IP detected' : _health.lanIps.join(', ');
+    final lanText =
+        _health.lanIps.isEmpty ? 'No LAN IP detected' : _health.lanIps.join(', ');
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
@@ -446,11 +2209,14 @@ class _HomeShellState extends State<HomeShell> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('Receive Node', style: Theme.of(context).textTheme.titleLarge),
+                Text('Receive Node',
+                    style: Theme.of(context).textTheme.titleLarge),
                 Chip(
                   label: Text(_receiverRunning ? 'Listening :53318' : 'Stopped'),
                   avatar: Icon(
-                    _receiverRunning ? Icons.check_circle_rounded : Icons.pause_circle_rounded,
+                    _receiverRunning
+                        ? Icons.check_circle_rounded
+                        : Icons.pause_circle_rounded,
                     size: 18,
                   ),
                 ),
@@ -475,10 +2241,54 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ),
             const SizedBox(height: 12),
+            TextField(
+              controller: _recvPinCtrl,
+              obscureText: true,
+              onChanged: (_) => _syncReceiverPolicy(),
+              decoration: const InputDecoration(
+                labelText: 'Require PIN (optional security)',
+                hintText: 'Leave empty for no PIN',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.lock_outline_rounded),
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<ConflictMode>(
+              value: _conflictMode,
+              decoration: const InputDecoration(
+                labelText: 'Duplicate File Handling',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: ConflictMode.skipIfHashMatches,
+                  child: Text('Skip if BLAKE3 hash matches (fastest)'),
+                ),
+                DropdownMenuItem(
+                  value: ConflictMode.autoRename,
+                  child: Text('Auto-rename incoming duplicates'),
+                ),
+                DropdownMenuItem(
+                  value: ConflictMode.overwrite,
+                  child: Text('Overwrite existing files'),
+                ),
+              ],
+              onChanged: (v) {
+                if (v != null) {
+                  setState(() => _conflictMode = v);
+                  _syncReceiverPolicy();
+                }
+              },
+            ),
+            const SizedBox(height: 8),
             SwitchListTile(
               title: const Text('Quick Save (auto-accept incoming)'),
+              subtitle: const Text('When off, shows Accept/Decline popup'),
               value: _quickSave,
-              onChanged: (v) => setState(() => _quickSave = v),
+              onChanged: (v) {
+                setState(() => _quickSave = v);
+                _syncReceiverPolicy();
+              },
             ),
             SwitchListTile(
               title: const Text('Quick Save for Favorites only'),
@@ -490,6 +2300,23 @@ class _HomeShellState extends State<HomeShell> {
               value: _autoFinish,
               onChanged: (v) => setState(() => _autoFinish = v),
             ),
+            SwitchListTile(
+              title: const Text('Keep screen awake during transfers'),
+              subtitle: const Text('Prevents iOS/macOS socket drops on lock'),
+              value: _keepAwake,
+              onChanged: (v) => setState(() => _keepAwake = v),
+            ),
+            SwitchListTile(
+              title: const Text('Adaptive Zstd compression'),
+              subtitle: const Text('Compresses text/logs, skips mp4/zip/jpg'),
+              value: _adaptiveCompression,
+              onChanged: (v) => setState(() => _adaptiveCompression = v),
+            ),
+            SwitchListTile(
+              title: const Text('Sound notification on queue finish'),
+              value: _soundOnComplete,
+              onChanged: (v) => setState(() => _soundOnComplete = v),
+            ),
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
@@ -497,7 +2324,8 @@ class _HomeShellState extends State<HomeShell> {
               child: FilledButton.icon(
                 onPressed: _receiverRunning ? null : _startReceiver,
                 icon: const Icon(Icons.play_arrow_rounded),
-                label: Text(_receiverRunning ? 'Receiver Active' : 'Start Receiver'),
+                label: Text(
+                    _receiverRunning ? 'Receiver Active' : 'Start Receiver'),
               ),
             ),
           ],
@@ -507,7 +2335,8 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Widget _buildWebShareView(BuildContext context) {
-    final hostIp = _health.lanIps.isNotEmpty ? _health.lanIps.first : '127.0.0.1';
+    final hostIp =
+        _health.lanIps.isNotEmpty ? _health.lanIps.first : '127.0.0.1';
     final url = 'http://$hostIp:8080';
     return Card(
       child: Padding(
@@ -515,9 +2344,11 @@ class _HomeShellState extends State<HomeShell> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Two-Way Browser Share', style: Theme.of(context).textTheme.titleLarge),
+            Text('Two-Way Browser Share',
+                style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 6),
-            const Text('Let any phone or PC on your Wi-Fi download or drag-and-drop upload files without installing an app.'),
+            const Text(
+                'Let any phone or PC on your Wi-Fi download or drag-and-drop upload files without installing an app.'),
             const SizedBox(height: 16),
             TextField(
               controller: _webShareDirCtrl,
@@ -532,20 +2363,45 @@ class _HomeShellState extends State<HomeShell> {
                 Expanded(
                   child: SelectableText(
                     url,
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 16, fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600),
                   ),
                 ),
                 IconButton(
                   tooltip: 'Copy URL',
                   onPressed: () {
                     Clipboard.setData(ClipboardData(text: url));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Web Share URL copied')),
-                    );
+                    _showSnack('Web Share URL copied');
                   },
                   icon: const Icon(Icons.copy_rounded),
                 ),
               ],
+            ),
+            const SizedBox(height: 16),
+            Builder(
+              builder: (context) {
+                final qr = _bridge.qrMatrix(url);
+                final size = (qr['size'] as num?)?.toInt() ?? 0;
+                final mods = (qr['modules'] as List?)?.cast<int>() ?? const [];
+                if (size <= 0 || mods.length != size * size) {
+                  return const SizedBox.shrink();
+                }
+                return Center(
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: CustomPaint(
+                      size: const Size(160, 160),
+                      painter: _QrPainter(size: size, modules: mods),
+                    ),
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 16),
             SizedBox(
@@ -554,7 +2410,9 @@ class _HomeShellState extends State<HomeShell> {
               child: FilledButton.icon(
                 onPressed: _webShareRunning ? null : _startWebShare,
                 icon: const Icon(Icons.public_rounded),
-                label: Text(_webShareRunning ? 'Web Share Running on :8080' : 'Start Web Share Server'),
+                label: Text(_webShareRunning
+                    ? 'Web Share Running on :8080'
+                    : 'Start Web Share Server'),
               ),
             ),
           ],
@@ -564,36 +2422,345 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Widget _buildNetworkAndSettingsView(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Engine & Network Diagnostics', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 12),
-            ListTile(
-              leading: const Icon(Icons.memory_rounded),
-              title: const Text('Rust Core Engine'),
-              subtitle: Text('$_engineVersion (FFI loaded: ${_bridge.isLoaded})'),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Engine & Network Diagnostics',
+                    style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 12),
+                ListTile(
+                  leading: const Icon(Icons.memory_rounded),
+                  title: const Text('Rust Core Engine'),
+                  subtitle: Text(
+                      '$_engineVersion (FFI loaded: ${_bridge.isLoaded})'),
+                ),
+                ListTile(
+                  leading: Icon(_health.vpnDetected
+                      ? Icons.vpn_lock_rounded
+                      : Icons.verified_user_rounded),
+                  title: Text(_health.vpnDetected
+                      ? 'VPN Tunnel Active'
+                      : 'No VPN Interference Detected'),
+                  subtitle: Text(
+                    _health.vpnDetected
+                        ? 'Detected interfaces: ${_health.vpnInterfaces.join(', ')}'
+                        : 'Direct LAN routing is clear for maximum throughput.',
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.lan_rounded),
+                  title: const Text('Physical LAN Interfaces'),
+                  subtitle: Text(_health.lanIps.isEmpty
+                      ? 'None found'
+                      : _health.lanIps.join(', ')),
+                ),
+              ],
             ),
-            ListTile(
-              leading: Icon(_health.vpnDetected ? Icons.vpn_lock_rounded : Icons.verified_user_rounded),
-              title: Text(_health.vpnDetected ? 'VPN Tunnel Active' : 'No VPN Interference Detected'),
-              subtitle: Text(
-                _health.vpnDetected
-                    ? 'Detected interfaces: ${_health.vpnInterfaces.join(', ')}'
-                    : 'Direct LAN routing is clear for maximum throughput.',
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.lan_rounded),
-              title: const Text('Physical LAN Interfaces'),
-              subtitle: Text(_health.lanIps.isEmpty ? 'None found' : _health.lanIps.join(', ')),
-            ),
-          ],
+          ),
         ),
-      ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Transfer History (${_history.length})',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                if (_history.isEmpty)
+                  const Text('No transfers recorded in this session yet.')
+                else
+                  ..._history.take(15).map(
+                        (h) => ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.history_rounded),
+                          title: Text('${h.fileName} → ${h.target}'),
+                          subtitle: Text(
+                              '${h.status.name.toUpperCase()} • ${h.detail}'),
+                        ),
+                      ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Speed Optimization Tips',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.wifi_rounded),
+                  title: Text('Use 5GHz / Wi-Fi 6 or Ethernet'),
+                  subtitle: Text('Avoids 2.4GHz congestion; keeps both devices on the same LAN subnet.'),
+                ),
+                const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.vpn_key_off_rounded),
+                  title: Text('Disable VPN or enable LAN Bypass'),
+                  subtitle: Text('VPN tunnels throttle LAN throughput and block multicast discovery.'),
+                ),
+                const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.speed_rounded),
+                  title: Text('Tune Parallel Streams (12x–24x)'),
+                  subtitle: Text('Use 12–16 streams on Wi-Fi and 24–32 on Gigabit Ethernet for large files.'),
+                ),
+                const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.android_rounded),
+                  title: Text('Send Folders & Apps directly'),
+                  subtitle: Text('Small files are batched automatically and .apk/.ipa/.mp4/.zip skip Zstd CPU overhead.'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
+
+  IconData _iconForDeviceType(String deviceType) {
+    return switch (deviceType) {
+      'Android' => Icons.phone_android_rounded,
+      'Ios' => Icons.phone_iphone_rounded,
+      'Windows' => Icons.desktop_windows_rounded,
+      'MacOs' => Icons.laptop_mac_rounded,
+      'Linux' => Icons.computer_rounded,
+      _ => Icons.devices_rounded,
+    };
+  }
+
+  IconData _iconForPath(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.apk') ||
+        lower.endsWith('.aab') ||
+        lower.endsWith('.xapk') ||
+        lower.endsWith('.apkm') ||
+        lower.endsWith('.apks') ||
+        lower.endsWith('.ipa')) {
+      return Icons.android_rounded;
+    }
+    if (lower.endsWith('.mp4') ||
+        lower.endsWith('.mov') ||
+        lower.endsWith('.mkv') ||
+        lower.endsWith('.avi')) {
+      return Icons.movie_rounded;
+    }
+    if (lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.heic')) {
+      return Icons.image_rounded;
+    }
+    if (lower.endsWith('.zip') ||
+        lower.endsWith('.7z') ||
+        lower.endsWith('.rar') ||
+        lower.endsWith('.tar') ||
+        lower.endsWith('.gz')) {
+      return Icons.archive_rounded;
+    }
+    return Icons.insert_drive_file_rounded;
+  }
+
+  Widget _buildAboutCreatorView(BuildContext context) {
+    final socials = [
+      (
+        'Twitter / X',
+        'https://x.com/m4tinbeigi',
+        Icons.alternate_email_rounded,
+      ),
+      (
+        'Instagram',
+        'https://instagram.com/m4tinbeigi',
+        Icons.photo_camera_rounded,
+      ),
+      (
+        'Telegram',
+        'https://t.me/m4tinbeigi',
+        Icons.send_rounded,
+      ),
+      (
+        'LinkedIn',
+        'https://linkedin.com/in/matinbeigi-official',
+        Icons.work_outline_rounded,
+      ),
+      (
+        'GitHub',
+        'https://github.com/m4tinbeigi-official',
+        Icons.code_rounded,
+      ),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 30,
+                      backgroundColor: Theme.of(context)
+                          .colorScheme
+                          .primary
+                          .withValues(alpha: 0.16),
+                      child: Icon(
+                        Icons.person_rounded,
+                        size: 32,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'ریک سانچز (Rick Sanchez)',
+                            style: Theme.of(context)
+                                .textTheme
+                                .headlineSmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'سازنده و توسعه‌دهنده BetterLocalSend',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                const Divider(),
+                const SizedBox(height: 12),
+                Text(
+                  'راه‌های ارتباطی و شبکه‌های اجتماعی',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                ...socials.map(
+                  (s) => ListTile(
+                    leading: Icon(s.$3),
+                    title: Text(s.$1),
+                    subtitle: Text(s.$2),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Copy link',
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: s.$2));
+                            _showSnack('${s.$1} link copied');
+                          },
+                          icon: const Icon(Icons.copy_rounded),
+                        ),
+                        FilledButton.tonal(
+                          onPressed: () => _openExternalUrl(s.$2),
+                          child: const Text('Open'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'مشکلات برطرف‌شده نسبت به LocalSend',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.check_circle_outline_rounded),
+                  title: Text('توقف و ادامه (Pause/Resume) با فایل .bls-part'),
+                  subtitle: Text('قطع شدن انتقال یا قفل شدن صفحه باعث از دست رفتن پیشرفت نمی‌شود.'),
+                ),
+                const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.check_circle_outline_rounded),
+                  title: Text('صف پویا در ارسال تعداد بالا'),
+                  subtitle: Text('امکان افزودن فایل جدید حین ارسال و توقف یا لغو تکی و دسته‌ای فایل‌ها.'),
+                ),
+                const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.check_circle_outline_rounded),
+                  title: Text('رفع مشکل عدم شناسایی دستگاه‌ها (VPN & Multicast)'),
+                  subtitle: Text('اتصال مستقیم به کارت شبکه فیزیکی LAN و هشدار تداخل VPN + تست Ping.'),
+                ),
+                const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.check_circle_outline_rounded),
+                  title: Text('سرعت بالا در هزاران فایل کوچک و فایل‌های حجیم'),
+                  subtitle: Text('ارسال دسته‌ای فایل‌های کوچک در یک استریم + چندکاناله بودن فایل‌های بزرگ.'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _QrPainter extends CustomPainter {
+  _QrPainter({required this.size, required this.modules});
+
+  final int size;
+  final List<int> modules;
+
+  @override
+  void paint(Canvas canvas, Size canvasSize) {
+    final paint = Paint()..color = Colors.black;
+    final cell = canvasSize.width / size;
+    for (var y = 0; y < size; y++) {
+      for (var x = 0; x < size; x++) {
+        if (modules[y * size + x] == 1) {
+          canvas.drawRect(
+            Rect.fromLTWH(x * cell, y * cell, cell + 0.3, cell + 0.3),
+            paint,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _QrPainter oldDelegate) =>
+      oldDelegate.size != size || oldDelegate.modules != modules;
 }

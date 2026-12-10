@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 /// Magic header for BetterLocalSend binary framing ("BLS1").
 pub const WIRE_MAGIC: &[u8; 4] = b"BLS1";
@@ -34,6 +33,8 @@ pub struct PeerInfo {
     pub port: u16,
     pub fingerprint: String,
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub all_ips: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +54,8 @@ pub struct TransferSessionRequest {
     pub session_id: String,
     pub sender_alias: String,
     pub files: Vec<FileManifest>,
+    #[serde(default)]
+    pub pin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,15 +134,31 @@ pub enum ControlResponse {
     Error(String),
 }
 
-/// Sanitizes a relative path from a peer to prevent path traversal attacks.
+/// Sanitizes a relative path from a peer to prevent path traversal attacks
+/// and ensure cross-OS filename compatibility (Windows/macOS/Linux/Android/iOS).
 pub fn sanitize_relative_path(raw: &str) -> Option<std::path::PathBuf> {
+    let normalized = raw.replace('\\', "/");
     let mut clean = std::path::PathBuf::new();
-    for comp in Path::new(raw).components() {
-        match comp {
-            std::path::Component::Normal(part) => clean.push(part),
-            std::path::Component::CurDir => {}
-            _ => return None,
+    for segment in normalized.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
         }
+        if segment == ".." {
+            return None;
+        }
+        let safe_seg: String = segment
+            .chars()
+            .map(|c| match c {
+                '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+                c if c.is_control() => '_',
+                c => c,
+            })
+            .collect();
+        let trimmed = safe_seg.trim_end_matches([' ', '.']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        clean.push(trimmed);
     }
     if clean.as_os_str().is_empty() {
         None

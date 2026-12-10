@@ -4,7 +4,12 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>BetterLocalSend: Local Network File Transfer in Rust and Flutter</title>
-  <meta name="description" content="Open-source local network file transfer for Android, macOS, Windows, and iOS using parallel chunked streams, adaptive Zstd, and BLAKE3 verification." />
+  <meta name="description" content="Open-source local network file transfer for Android, iOS, macOS, Linux, and Windows using parallel chunked streams, hybrid multi-link, adaptive Zstd, BLAKE3 verification, and approval-gated QR share." />
+  <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
+  <link rel="apple-touch-icon" href="assets/icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #f7f5f0;
@@ -37,13 +42,43 @@
       box-sizing: border-box;
     }
 
+    html, body {
+      overflow-x: hidden;
+    }
+
     body {
       margin: 0;
       background: var(--bg);
       color: var(--ink);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      line-height: 1.6;
+      line-height: 1.65;
       -webkit-font-smoothing: antialiased;
+    }
+
+    html[dir="rtl"] body {
+      font-family: "Vazirmatn", Tahoma, -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    .skip-link {
+      position: absolute;
+      inset-inline-start: 16px;
+      top: -48px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      padding: 8px 14px;
+      border-radius: 6px;
+      font-weight: 600;
+      z-index: 100;
+      text-decoration: none;
+    }
+
+    .skip-link:focus {
+      top: 12px;
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.6;
     }
 
     a, button {
@@ -413,7 +448,7 @@
 
     th, td {
       padding: 14px 18px;
-      text-align: left;
+      text-align: start;
       border-bottom: 1px solid var(--rule);
       font-size: 0.94rem;
     }
@@ -513,20 +548,180 @@
       gap: 20px;
       flex-wrap: wrap;
     }
+
+    .brand-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      object-fit: cover;
+    }
+
+    .flagship-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+      margin-top: 24px;
+    }
+
+    .flagship-card {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-inline-start: 4px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 24px;
+      min-width: 0;
+    }
+
+    .flagship-card h3 {
+      margin: 0 0 8px;
+      font-size: 1.15rem;
+    }
+
+    .flagship-card p {
+      margin: 0;
+      font-size: 0.94rem;
+      color: var(--muted);
+    }
+
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-top: 16px;
+    }
+
+    @media (max-width: 840px) {
+      .flagship-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .feat-card, .cli-box, .release-panel, .arch-item > div {
+      min-width: 0;
+    }
+
+    .feat-card {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 20px;
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .feat-card:hover {
+      border-color: var(--accent);
+      transform: translateY(-2px);
+    }
+
+    .feat-tag {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--accent);
+      margin-bottom: 8px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .showcase-wrap {
+      margin: 40px 0 0;
+      border: 1px solid var(--rule);
+      border-radius: 16px;
+      overflow: hidden;
+      background: #141413;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.16);
+    }
+
+    @media (max-width: 960px) {
+      .features-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    @media (max-width: 600px) {
+      .wrap {
+        padding: 0 16px;
+      }
+      .features-grid {
+        grid-template-columns: 1fr;
+      }
+      .actions a {
+        width: 100%;
+      }
+      .creator-card {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      nav {
+        gap: 12px;
+      }
+    }
+
+    .showcase-wrap img {
+      display: block;
+      width: 100%;
+      max-height: 440px;
+      object-fit: cover;
+    }
+
+    .features-section {
+      padding: 60px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .feat-card h3 {
+      margin: 0 0 8px;
+      font-size: 1.02rem;
+    }
+
+    .feat-card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .creator-section {
+      padding: 56px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .creator-card {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 12px;
+      padding: 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .creator-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#top" data-i18n="skip">Skip to content</a>
   <header>
     <div class="wrap nav">
       <a class="brand" href="#top">
+        <img class="brand-icon" src="assets/icon.png" alt="BetterLocalSend icon" />
         <span>BetterLocalSend</span>
         <span class="version-tag" id="version-badge">v0.2.0</span>
       </a>
       <nav aria-label="Primary">
-        <a href="#architecture">How it transfers</a>
-        <a href="#comparison">Comparison</a>
-        <a href="#cli">CLI</a>
+        <a href="#features" data-i18n="navFeatures">Features</a>
+        <a href="#architecture" data-i18n="navArch">Architecture</a>
+        <a href="#comparison" data-i18n="navComp">Comparison</a>
+        <a href="#cli" data-i18n="navCli">CLI</a>
+        <a href="#creator" data-i18n="navCreator">Creator</a>
         <a href="https://github.com/m4tinbeigi-official/BetterLocalSend" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="theme-btn" id="lang-toggle">فارسی</button>
         <button type="button" class="theme-btn" id="theme-toggle" aria-pressed="false">Dark theme</button>
       </nav>
     </div>
@@ -535,9 +730,9 @@
   <main id="top" class="wrap">
     <section class="hero">
       <div>
-        <h1>Send files across your local network at wire speed.</h1>
-        <p class="lead">
-          BetterLocalSend is an open-source transfer engine written in Rust with a Flutter interface for Android, macOS, Windows, and iOS. It splits large files across parallel streams, batches tiny files into one continuous stream, and verifies every chunk with BLAKE3.
+        <h1 data-i18n="heroTitle">Send files across your local network at wire speed.</h1>
+        <p class="lead" data-i18n="heroLead">
+          BetterLocalSend is an open-source transfer engine written in Rust with a Flutter interface for Android, iOS, macOS, Linux, and Windows. It splits large files across parallel streams, batches tiny files into one continuous stream, and verifies every chunk with BLAKE3.
         </p>
         <div class="actions">
           <a class="btn-primary" id="primary-download" href="https://github.com/m4tinbeigi-official/BetterLocalSend/releases/latest" target="_blank" rel="noopener">
@@ -557,7 +752,9 @@
 
         <div class="platform-tabs" role="tablist" aria-label="Target platform">
           <button type="button" class="tab-btn" role="tab" aria-selected="true" data-platform="android">Android</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-platform="ios">iOS</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-platform="macos">macOS</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-platform="linux">Linux (.deb)</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-platform="windows">Windows</button>
         </div>
 
@@ -566,6 +763,66 @@
         </div>
         <ul id="asset-list" class="asset-list" hidden></ul>
       </aside>
+    </section>
+
+    <div class="showcase-wrap">
+      <img src="assets/hero-showcase.png" alt="BetterLocalSend cross-platform parallel file transfer showcase" />
+    </div>
+
+    <section class="features-section" id="features">
+      <h2 data-i18n="featuresTitle">All Features &amp; Options</h2>
+      <p data-i18n="featuresLead" style="color: var(--muted); max-width: 68ch; margin: 0;">
+        Every option built into BetterLocalSend to eliminate LocalSend's bottlenecks and give you full real-time control across Android, iOS, macOS, Linux, and Windows.
+      </p>
+      <div class="flagship-grid">
+        <article class="flagship-card">
+          <span class="feat-tag">Flagship • Broadcast</span>
+          <h3 data-i18n="fBroadcastTitle">Multi-Recipient Live Broadcast &amp; Priority</h3>
+          <p data-i18n="fBroadcastBody">Send selected files to multiple devices simultaneously or in priority order. Reorder anytime with "Send First" and monitor live per-person progress, MB/s, and Pause/Resume/Cancel controls.</p>
+        </article>
+        <article class="flagship-card">
+          <span class="feat-tag">Flagship • QR + Approval</span>
+          <h3 data-i18n="fQrTitle">Instant QR Share with Mandatory Approval</h3>
+          <p data-i18n="fQrBody">Generate a scannable QR code for your selected files. Visitors appear in real time with Name &amp; IP and cannot download anything until you explicitly click Approve.</p>
+        </article>
+      </div>
+      <div class="features-grid">
+        <article class="feat-card">
+          <span class="feat-tag">Queue</span>
+          <h3>Dynamic Bulk Queue</h3>
+          <p>Add more files or folders even mid-transfer. Pause, resume (.bls-part), or cancel files individually or in batch with live % and MB/s.</p>
+        </article>
+        <article class="feat-card">
+          <span class="feat-tag">Multi-Link</span>
+          <h3>Hybrid Multi-Link Aggregation</h3>
+          <p>Combine Wi-Fi, Ethernet, and USB/Hotspot IPs (comma-separated or auto-detected) to split parallel TCP chunk streams across multiple physical links at once.</p>
+        </article>
+        <article class="feat-card">
+          <span class="feat-tag">Discovery</span>
+          <h3>3-Layer Fast LAN Discovery</h3>
+          <p>Combines UDP Multicast, Global/Subnet Broadcast, and parallel /24 TCP Fast Scan (180ms timeout) with VPN detection, Ping check, and Starred Favorites.</p>
+        </article>
+        <article class="feat-card">
+          <span class="feat-tag">Security &amp; Profile</span>
+          <h3>Profiles, PIN &amp; Policies</h3>
+          <p>Custom device profile name (defaults to hostname) &amp; photo avatar, optional PIN lock, Quick Save Accept/Decline dialog, Duplicate Handling (Skip/Auto-Rename/Overwrite), Keep Awake, and Live Clipboard Sync.</p>
+        </article>
+        <article class="feat-card">
+          <span class="feat-tag">Apps &amp; Files</span>
+          <h3>Mobile Apps &amp; Any File Type</h3>
+          <p>Send .apk, .aab, .xapk, .apkm, .apks, .ipa, media, archives, and nested folders. Pre-compressed app bundles automatically skip Zstd CPU overhead for maximum speed.</p>
+        </article>
+        <article class="feat-card">
+          <span class="feat-tag">Speed</span>
+          <h3>4–32x Streams &amp; Cached I/O</h3>
+          <p>Tune 4–32 parallel TCP channels and 4/8/16 MiB chunks with cached per-worker file handles, zero-copy fast path for uncompressed files, and 2 MiB socket buffers.</p>
+        </article>
+        <article class="feat-card">
+          <span class="feat-tag">Cross-OS</span>
+          <h3>Any OS &harr; Any OS</h3>
+          <p>Safe cross-OS path sanitization across Android, iOS, macOS, Linux (.deb &amp; .tar.gz), and Windows—with native LAN/multicast/storage permissions preconfigured.</p>
+        </article>
+      </div>
     </section>
 
     <section class="architecture" id="architecture">
@@ -655,14 +912,19 @@
               <td>Chunk-level resume + BLAKE3 existing-file skip</td>
             </tr>
             <tr>
-              <td>Browser sharing</td>
+              <td>Browser &amp; QR sharing</td>
               <td>Download-only link</td>
-              <td>Two-way browser upload and download + terminal QR</td>
+              <td>Two-way browser share + Instant QR with mandatory sender approval</td>
+            </tr>
+            <tr>
+              <td>Bulk Queue &amp; Broadcast</td>
+              <td>Static queue, 1-to-1 only</td>
+              <td>Dynamic queue (single/batch Pause &amp; Cancel) + Multi-recipient Simultaneous / Priority broadcast</td>
             </tr>
             <tr>
               <td>Extra capabilities</td>
               <td>Text clipping</td>
-              <td>Clipboard sync and permissioned remote folder browsing</td>
+              <td>Hybrid Multi-Link, 3-layer LAN scan, PIN lock, Custom Profile &amp; Photo, Clipboard sync</td>
             </tr>
           </tbody>
         </table>
@@ -697,6 +959,23 @@
           </div>
           <pre><code>bls-cli web-share --dir ./shared --receive-dir ./downloads --port 8080</code></pre>
           <button type="button" class="copy-btn" data-copy="bls-cli web-share --dir ./shared --receive-dir ./downloads --port 8080">Copy command</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="creator-section" id="creator">
+      <h2>Creator</h2>
+      <div class="creator-card">
+        <div>
+          <h3 style="margin:0 0 4px;">ریک سانچز (Rick Sanchez)</h3>
+          <p style="margin:0;color:var(--muted);">Creator &amp; Lead Developer of BetterLocalSend</p>
+        </div>
+        <div class="creator-links">
+          <a class="asset-dl" href="https://x.com/m4tinbeigi" target="_blank" rel="noopener">Twitter / X</a>
+          <a class="asset-dl" href="https://instagram.com/m4tinbeigi" target="_blank" rel="noopener">Instagram</a>
+          <a class="asset-dl" href="https://t.me/m4tinbeigi" target="_blank" rel="noopener">Telegram</a>
+          <a class="asset-dl" href="https://linkedin.com/in/matinbeigi-official" target="_blank" rel="noopener">LinkedIn</a>
+          <a class="asset-dl" href="https://github.com/m4tinbeigi-official" target="_blank" rel="noopener">GitHub</a>
         </div>
       </div>
     </section>
@@ -759,7 +1038,9 @@
       function matchPlatform(name, platform) {
         const n = name.toLowerCase();
         if (platform === 'android') return n.endsWith('.apk');
+        if (platform === 'ios') return n.endsWith('.ipa');
         if (platform === 'macos') return n.endsWith('.dmg');
+        if (platform === 'linux') return n.endsWith('.deb') || n.endsWith('.tar.gz');
         if (platform === 'windows') return n.endsWith('.exe');
         return false;
       }
@@ -834,6 +1115,60 @@
           tagLabel.textContent = 'Unavailable';
           stateBox.textContent = 'Could not load release metadata from GitHub API. Use the Releases link to download directly.';
         });
+
+      const i18n = {
+        en: {
+          skip: 'Skip to content',
+          navFeatures: 'Features',
+          navArch: 'Architecture',
+          navComp: 'Comparison',
+          navCli: 'CLI',
+          navCreator: 'Creator',
+          heroTitle: 'Send files across your local network at wire speed.',
+          heroLead: 'BetterLocalSend is an open-source transfer engine written in Rust with a Flutter interface for Android, iOS, macOS, Linux, and Windows. It splits large files across parallel streams, batches tiny files into one continuous stream, and verifies every chunk with BLAKE3.',
+          featuresTitle: 'All Features & Options',
+          featuresLead: "Every option built into BetterLocalSend to eliminate LocalSend's bottlenecks and give you full real-time control across Android, iOS, macOS, Linux, and Windows.",
+          fBroadcastTitle: 'Multi-Recipient Live Broadcast & Priority',
+          fBroadcastBody: 'Send selected files to multiple devices simultaneously or in priority order. Reorder anytime with "Send First" and monitor live per-person progress, MB/s, and Pause/Resume/Cancel controls.',
+          fQrTitle: 'Instant QR Share with Mandatory Approval',
+          fQrBody: 'Generate a scannable QR code for your selected files. Visitors appear in real time with Name & IP and cannot download anything until you explicitly click Approve.'
+        },
+        fa: {
+          skip: 'پرش به محتوا',
+          navFeatures: 'امکانات',
+          navArch: 'معماری',
+          navComp: 'مقایسه',
+          navCli: 'خط فرمان',
+          navCreator: 'سازنده',
+          heroTitle: 'ارسال فایل در شبکه محلی با نهایت سرعت سخت‌افزار.',
+          heroLead: 'BetterLocalSend یک موتور انتقال متن‌باز با هسته Rust و رابط Flutter برای اندروید، آیفون، مک، لینوکس و ویندوز است. فایل‌های حجیم را روی کانال‌های موازی می‌فرستد، فایل‌های کوچک را یکجا دسته‌بندی می‌کند و هر تکه را با BLAKE3 راستی‌آزمایی می‌نماید.',
+          featuresTitle: 'تمامی امکانات و آپشن‌ها',
+          featuresLead: 'هر آنچه برای برطرف کردن محدودیت‌های LocalSend و کنترل کامل و لحظه‌ای انتقال فایل بین اندروید، آیفون، مک، لینوکس و ویندوز نیاز دارید.',
+          fBroadcastTitle: 'ارسال هم‌زمان و اولویت‌بندی به چند نفر',
+          fBroadcastBody: 'فایل‌های انتخاب‌شده را هم‌زمان یا به ترتیب اولویت برای چند دستگاه بفرستید. در هر لحظه با دکمه «ارسال اول» ترتیب را عوض کنید و وضعیت و سرعت زنده هر شخص را ببینید.',
+          fQrTitle: 'اشتراک QR فوری با تایید اجباری ارسال‌کننده',
+          fQrBody: 'برای فایل‌های انتخابی QR بسازید؛ هر کسی اسکن کند با نام و IP در لحظه نمایش داده می‌شود و تا زمانی که خودتان تایید (Approve) نکنید هیچ فایلی دانلود نمی‌شود.'
+        }
+      };
+
+      const langBtn = document.getElementById('lang-toggle');
+      function applyLang(lang) {
+        const dict = i18n[lang] || i18n.en;
+        root.setAttribute('lang', lang);
+        root.setAttribute('dir', lang === 'fa' ? 'rtl' : 'ltr');
+        langBtn.textContent = lang === 'fa' ? 'English' : 'فارسی';
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          const k = el.getAttribute('data-i18n');
+          if (dict[k]) el.textContent = dict[k];
+        });
+        localStorage.setItem('bls-lang', lang);
+      }
+      const savedLang = localStorage.getItem('bls-lang');
+      if (savedLang === 'fa' || savedLang === 'en') applyLang(savedLang);
+      langBtn.addEventListener('click', () => {
+        const next = root.getAttribute('lang') === 'fa' ? 'en' : 'fa';
+        applyLang(next);
+      });
     })();
   </script>
 </body>

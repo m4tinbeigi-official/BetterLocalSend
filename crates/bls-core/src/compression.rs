@@ -5,7 +5,7 @@ const INCOMPRESSIBLE_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "mov", "avi", "webm", "mp3", "aac", "flac", "ogg", "opus",
     "jpg", "jpeg", "png", "webp", "avif", "heic", "gif",
     "zip", "gz", "bz2", "xz", "zst", "7z", "rar", "tar",
-    "apk", "ipa", "dmg", "exe", "msi", "deb", "rpm", "pdf", "woff2",
+    "apk", "aab", "xapk", "apkm", "apks", "ipa", "dmg", "exe", "msi", "deb", "rpm", "pdf", "woff2",
 ];
 
 /// Determines whether a file should use adaptive Zstd compression.
