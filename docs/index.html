@@ -520,7 +520,7 @@
     <div class="wrap nav">
       <a class="brand" href="#top">
         <span>BetterLocalSend</span>
-        <span class="version-tag" id="version-badge">v0.1.3</span>
+        <span class="version-tag" id="version-badge">v0.2.0</span>
       </a>
       <nav aria-label="Primary">
         <a href="#architecture">How it transfers</a>
@@ -580,8 +580,8 @@
         <li class="arch-item">
           <span class="arch-num">01</span>
           <div>
-            <h3>Parallel 2 MiB chunk streams</h3>
-            <p>Large files are split into 2 MiB chunks and dispatched concurrently across 4 to 16 TCP connections to saturate available LAN and Wi-Fi bandwidth.</p>
+            <h3>Parallel 4 MiB chunk streams</h3>
+            <p>Large files are split into 4 MiB chunks and dispatched concurrently across 4 to 32 TCP connections (12 by default) with 2 MiB socket buffers to saturate available LAN and Wi-Fi bandwidth.</p>
           </div>
         </li>
         <li class="arch-item">
@@ -595,7 +595,7 @@
           <span class="arch-num">03</span>
           <div>
             <h3>Adaptive Zstd compression</h3>
-            <p>Text, source code, and logs are compressed with Zstd level 3 on the fly, while already-compressed formats such as MP4, JPG, ZIP, and APK bypass compression.</p>
+            <p>Text, source code, and logs are compressed with Zstd level 1 on the fly for fast throughput, while already-compressed formats such as MP4, JPG, ZIP, and APK bypass compression.</p>
           </div>
         </li>
         <li class="arch-item">
@@ -610,6 +610,13 @@
           <div>
             <h3>Two-way browser share, clipboard sync, and remote folders</h3>
             <p>Host a local web page where any browser can download files or upload back by drag and drop, sync clipboard text between nodes, or pull from a shared folder.</p>
+          </div>
+        </li>
+        <li class="arch-item">
+          <span class="arch-num">06</span>
+          <div>
+            <h3>VPN detection and physical LAN binding</h3>
+            <p>Detects active VPN tunnels (utun, tun, WireGuard, Tailscale) and binds multicast discovery directly to your physical Wi-Fi or Ethernet interface, showing a clear alert if a VPN blocks local peers.</p>
           </div>
         </li>
       </ol>

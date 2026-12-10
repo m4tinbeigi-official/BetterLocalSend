@@ -19,13 +19,13 @@ pub fn should_compress_path(path: &Path) -> bool {
     }
 }
 
-/// Compresses a buffer with fast Zstd (level 3).
+/// Compresses a buffer with high-speed Zstd (level 1).
 /// If compressed output is not smaller than input, returns `(input.to_vec(), false)`.
 pub fn compress_adaptive(input: &[u8]) -> (Vec<u8>, bool) {
     if input.len() < 128 {
         return (input.to_vec(), false);
     }
-    match zstd::bulk::compress(input, 3) {
+    match zstd::bulk::compress(input, 1) {
         Ok(compressed) if compressed.len() < input.len() => (compressed, true),
         _ => (input.to_vec(), false),
     }

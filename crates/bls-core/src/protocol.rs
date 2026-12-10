@@ -10,8 +10,8 @@ pub const DEFAULT_PORT: u16 = 53318;
 /// Default UDP multicast address for LAN discovery.
 pub const DEFAULT_MULTICAST_ADDR: &str = "224.0.0.168";
 
-/// Default chunk size for parallel large-file transfers (2 MiB).
-pub const DEFAULT_CHUNK_SIZE: usize = 2 * 1024 * 1024;
+/// Default chunk size for parallel large-file transfers (4 MiB).
+pub const DEFAULT_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 
 /// Files at or below this size are eligible for continuous stream batching.
 pub const SMALL_FILE_THRESHOLD: u64 = 256 * 1024;

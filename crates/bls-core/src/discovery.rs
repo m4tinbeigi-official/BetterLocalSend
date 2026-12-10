@@ -1,3 +1,4 @@
+use crate::network::physical_lan_ipv4s;
 use crate::protocol::{PeerInfo, DEFAULT_MULTICAST_ADDR, DEFAULT_PORT};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -13,8 +14,8 @@ pub struct DiscoveredPeer {
     pub last_seen: Instant,
 }
 
-/// Starts UDP multicast discovery: broadcasts local `PeerInfo` periodically
-/// and listens for announcements from nearby peers.
+/// Starts UDP multicast discovery: joins multicast explicitly on each physical LAN
+/// IPv4 interface so active VPN tunnels do not swallow LAN discovery packets.
 pub async fn run_discovery(
     local_info: PeerInfo,
     peers: Arc<RwLock<HashMap<String, DiscoveredPeer>>>,
@@ -24,7 +25,15 @@ pub async fn run_discovery(
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
     let socket = UdpSocket::bind(bind_addr).await?;
     let multicast_ip: Ipv4Addr = DEFAULT_MULTICAST_ADDR.parse().expect("valid multicast IP");
-    let _ = socket.join_multicast_v4(multicast_ip, Ipv4Addr::UNSPECIFIED);
+
+    let lan_ifaces = physical_lan_ipv4s();
+    if lan_ifaces.is_empty() {
+        let _ = socket.join_multicast_v4(multicast_ip, Ipv4Addr::UNSPECIFIED);
+    } else {
+        for lan_ip in &lan_ifaces {
+            let _ = socket.join_multicast_v4(multicast_ip, *lan_ip);
+        }
+    }
     let _ = socket.set_multicast_loop_v4(true);
 
     let socket = Arc::new(socket);

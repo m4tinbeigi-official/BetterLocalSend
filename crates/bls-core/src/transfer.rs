@@ -110,8 +110,8 @@ impl BlsServer {
 
     async fn handle_connection(&self, stream: TcpStream) -> Result<()> {
         let (rx, tx) = stream.into_split();
-        let mut reader = BufReader::with_capacity(256 * 1024, rx);
-        let mut writer = BufWriter::with_capacity(64 * 1024, tx);
+        let mut reader = BufReader::with_capacity(2 * 1024 * 1024, rx);
+        let mut writer = BufWriter::with_capacity(256 * 1024, tx);
 
         loop {
             let req: ControlRequest = match read_control_frame(&mut reader).await {
@@ -422,7 +422,7 @@ impl Default for BlsClient {
     fn default() -> Self {
         Self {
             sender_alias: "BetterLocalSend".into(),
-            streams: 8,
+            streams: 12,
             chunk_size: DEFAULT_CHUNK_SIZE,
         }
     }
@@ -708,7 +708,7 @@ impl BlsClient {
             }
 
             let queue = Arc::new(Mutex::new(jobs));
-            let worker_count = self.streams.max(1).min(16);
+            let worker_count = self.streams.max(1).min(32);
             let mut handles = Vec::with_capacity(worker_count);
 
             for _ in 0..worker_count {
@@ -720,8 +720,8 @@ impl BlsClient {
                     let stream = TcpStream::connect(addr).await?;
                     let _ = stream.set_nodelay(true);
                     let (rx, tx) = stream.into_split();
-                    let mut reader = BufReader::new(rx);
-                    let mut writer = BufWriter::with_capacity(512 * 1024, tx);
+                    let mut reader = BufReader::with_capacity(256 * 1024, rx);
+                    let mut writer = BufWriter::with_capacity(2 * 1024 * 1024, tx);
 
                     loop {
                         let job = {

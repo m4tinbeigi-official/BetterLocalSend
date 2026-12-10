@@ -1,5 +1,7 @@
+use bls_core::network::inspect_network_health;
 use bls_core::protocol::{DeviceType, PeerInfo};
 use bls_core::transfer::{BlsClient, BlsServer, ServerConfig};
+use bls_core::web_share::{serve_web_share, WebShareConfig};
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::os::raw::c_char;
@@ -9,7 +11,7 @@ use std::sync::Arc;
 /// Returns the core engine version string for Flutter FFI sanity checks.
 #[no_mangle]
 pub extern "C" fn bls_engine_version() -> *mut c_char {
-    CString::new("0.1.0-rust-core")
+    CString::new("0.2.0-rust-core")
         .expect("static string")
         .into_raw()
 }
@@ -20,6 +22,15 @@ pub unsafe extern "C" fn bls_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
     }
+}
+
+/// Inspects local network interfaces for VPN tunnels and physical LAN IPs.
+/// Returns a JSON string that must be freed with `bls_free_string`.
+#[no_mangle]
+pub extern "C" fn bls_network_health_json() -> *mut c_char {
+    let health = inspect_network_health();
+    let json = serde_json::to_string(&health).unwrap_or_else(|_| "{}".to_string());
+    CString::new(json).expect("json string").into_raw()
 }
 
 /// Sends a single file or directory synchronously (blocking FFI wrapper) with `streams` parallel channels.
@@ -91,6 +102,28 @@ pub unsafe extern "C" fn bls_start_receiver_detached(
                 shared_dir: None,
             }));
             let _ = server.serve(addr).await;
+        });
+    });
+    0
+}
+
+/// Starts a background Two-Way Web Share HTTP server on `bind_addr_c`.
+#[no_mangle]
+pub unsafe extern "C" fn bls_start_web_share_detached(
+    bind_addr_c: *const c_char,
+    shared_dir_c: *const c_char,
+    receive_dir_c: *const c_char,
+) -> i32 {
+    let Ok(addr) = CStr::from_ptr(bind_addr_c).to_string_lossy().parse::<SocketAddr>() else {
+        return -1;
+    };
+    let shared_dir = PathBuf::from(CStr::from_ptr(shared_dir_c).to_string_lossy().as_ref());
+    let receive_dir = PathBuf::from(CStr::from_ptr(receive_dir_c).to_string_lossy().as_ref());
+
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        rt.block_on(async move {
+            let _ = serve_web_share(addr, WebShareConfig { shared_dir, receive_dir }).await;
         });
     });
     0
