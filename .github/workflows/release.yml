@@ -432,7 +432,7 @@ jobs:
           ln -s /opt/betterlocalsend/bls-cli "$DEB_DIR/usr/bin/bls-cli"
           cat > "$DEB_DIR/DEBIAN/control" <<'EOF'
           Package: betterlocalsend
-          Version: 0.2.1
+          Version: 0.3.0
           Section: net
           Priority: optional
           Architecture: amd64

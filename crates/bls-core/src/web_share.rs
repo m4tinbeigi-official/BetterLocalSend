@@ -11,6 +11,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::RwLock;
 
+/// Largest accepted browser upload.
+const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QrAccessStatus {
@@ -168,9 +171,20 @@ async fn handle_http(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("Device ({ip})"));
-            let cid = query_param(path, "cid")
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            // A client may present its previously-issued id to poll status, but a brand
+            // new request always gets a server-generated CSPRNG id. The id is never
+            // attacker-chosen, so an id cannot be guessed into someone else's approval.
+            let presented = query_param(path, "cid").filter(|s| !s.is_empty());
+            let cid = match (&cfg.qr_clients, presented.clone()) {
+                (Some(lock), Some(existing)) => {
+                    if lock.read().await.contains_key(&existing) {
+                        existing
+                    } else {
+                        uuid::Uuid::new_v4().to_string()
+                    }
+                }
+                _ => uuid::Uuid::new_v4().to_string(),
+            };
 
             let status = if !cfg.require_approval {
                 QrAccessStatus::Approved
@@ -325,10 +339,19 @@ async fn handle_http(
             tx.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found").await?;
         }
         ("POST", path) if path.starts_with("/upload") => {
-            let raw_name = path
-                .split("name=")
-                .nth(1)
-                .map(url_decode)
+            // Uploads require the same approval as downloads.
+            if !is_client_approved(&cfg, path).await {
+                tx.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\nApproval pending").await?;
+                tx.flush().await?;
+                return Ok(());
+            }
+            if content_length as u64 > MAX_UPLOAD_BYTES {
+                tx.write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 7\r\n\r\nToo big")
+                    .await?;
+                tx.flush().await?;
+                return Ok(());
+            }
+            let raw_name = query_param(path, "name")
                 .unwrap_or_else(|| "upload.bin".to_string());
             if let Some(safe) = sanitize_relative_path(&raw_name) {
                 let dest = cfg.receive_dir.join(safe);
@@ -372,23 +395,35 @@ async fn handle_http(
 }
 
 fn url_decode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+    // Decode percent escapes into raw bytes, then interpret the whole run as UTF-8.
+    // Casting byte-by-byte to char mangles any multi-byte filename.
     let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val as char);
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hi, lo) {
+                    out.push((h * 16 + l) as u8);
                     i += 3;
                     continue;
                 }
+                out.push(b'%');
+                i += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
             }
         }
-        out.push(if bytes[i] == b'+' { ' ' } else { bytes[i] as char });
-        i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 const INDEX_HTML: &str = r#"<!doctype html>
@@ -501,7 +536,7 @@ reqBtn.onclick = requestAccess;
 async function uploadFiles(fileList) {
   for (const file of fileList) {
     statusEl.textContent = `Uploading ${file.name}...`;
-    await fetch(`/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+    await fetch(`/upload?name=${encodeURIComponent(file.name)}&cid=${encodeURIComponent(clientId)}`, { method: 'POST', body: file });
   }
   statusEl.textContent = 'Upload complete!';
   loadFiles();

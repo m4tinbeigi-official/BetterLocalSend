@@ -1,4 +1,5 @@
 pub mod compression;
+pub mod crypto;
 pub mod discovery;
 pub mod network;
 pub mod protocol;

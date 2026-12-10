@@ -37,38 +37,3 @@ pub fn decompress_exact(input: &[u8], expected_raw_len: usize) -> std::io::Resul
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-fn derive_aead_key(session_id: &str) -> [u8; 32] {
-    blake3::derive_key("BetterLocalSend-ChaCha20Poly1305-v1", session_id.as_bytes())
-}
-
-fn chunk_nonce(chunk_index: u64) -> [u8; 12] {
-    let mut nonce = [0u8; 12];
-    nonce[4..12].copy_from_slice(&chunk_index.to_le_bytes());
-    nonce
-}
-
-/// Encrypts a chunk payload using ChaCha20-Poly1305 AEAD.
-pub fn encrypt_chunk(session_id: &str, chunk_index: u64, plaintext: &[u8]) -> std::io::Result<Vec<u8>> {
-    use chacha20poly1305::aead::{Aead, KeyInit};
-    use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-
-    let key_bytes = derive_aead_key(session_id);
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
-    let nonce_bytes = chunk_nonce(chunk_index);
-    cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "AEAD encryption failed"))
-}
-
-/// Decrypts a chunk payload using ChaCha20-Poly1305 AEAD.
-pub fn decrypt_chunk(session_id: &str, chunk_index: u64, ciphertext: &[u8]) -> std::io::Result<Vec<u8>> {
-    use chacha20poly1305::aead::{Aead, KeyInit};
-    use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-
-    let key_bytes = derive_aead_key(session_id);
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
-    let nonce_bytes = chunk_nonce(chunk_index);
-    cipher
-        .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext)
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "AEAD decryption failed"))
-}

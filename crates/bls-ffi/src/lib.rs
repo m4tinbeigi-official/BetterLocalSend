@@ -90,7 +90,7 @@ fn peers_store() -> &'static Arc<RwLock<HashMap<String, DiscoveredPeer>>> {
 /// Returns the core engine version string for Flutter FFI sanity checks.
 #[no_mangle]
 pub extern "C" fn bls_engine_version() -> *mut c_char {
-    CString::new("0.2.0-rust-core")
+    CString::new("0.3.0-rust-core")
         .expect("static string")
         .into_raw()
 }

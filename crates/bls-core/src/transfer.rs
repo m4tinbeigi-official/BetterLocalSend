@@ -1,11 +1,15 @@
 use crate::compression::{
-    compress_adaptive, decrypt_chunk, decompress_exact, encrypt_chunk, should_compress_path,
+    compress_adaptive, decompress_exact, should_compress_path,
+};
+use crate::crypto::{
+    random_nonce, ReceiverHandshake, SenderHandshake, SessionCipher, MAX_CONTROL_FRAME,
+    MAX_SMALL_FILE, MAX_WIRE_CHUNK,
 };
 use crate::protocol::{
     sanitize_relative_path, ChunkHeader, ClipboardPayload, ControlRequest, ControlResponse,
-    FileManifest, FileResumeStatus, PeerInfo, RemoteFileEntry, SmallFileEntryHeader,
-    TransferSessionRequest, TransferSessionResponse, DEFAULT_CHUNK_SIZE, SMALL_FILE_THRESHOLD,
-    WIRE_MAGIC,
+    FileManifest, FileResumeStatus, PeerInfo, RemoteFileEntry, SmallBatchRequest,
+    SmallBatchResponse, SmallFileEntryHeader, TransferSessionRequest, TransferSessionResponse,
+    DEFAULT_CHUNK_SIZE, SMALL_FILE_THRESHOLD, WIRE_MAGIC,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -13,13 +17,18 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex, RwLock};
 use walkdir::WalkDir;
+
+/// Time allowed for a peer to finish sending a control frame header/payload.
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Time the receiver waits for a human to approve an incoming session.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Error)]
 pub enum TransferError {
@@ -39,6 +48,10 @@ pub enum TransferError {
     Paused,
     #[error("Transfer cancelled")]
     Cancelled,
+    #[error("Frame or chunk exceeds the allowed size: {0}")]
+    Oversized(String),
+    #[error("Handshake invalid: {0}")]
+    Handshake(String),
 }
 
 /// Thread-safe control handle for pausing, cancelling, and tracking live progress of an active transfer.
@@ -161,6 +174,9 @@ pub struct BlsServer {
     part_states: Arc<Mutex<HashMap<String, PartState>>>,
     latest_clipboard: Arc<RwLock<Option<ClipboardPayload>>>,
     pending_approvals: Arc<Mutex<HashMap<String, (PendingSessionInfo, oneshot::Sender<bool>)>>>,
+    /// Per-session AEAD ciphers derived from the X25519 handshake.
+    session_ciphers: Arc<Mutex<HashMap<String, SessionCipher>>>,
+    handshake: ReceiverHandshake,
 }
 
 impl BlsServer {
@@ -172,7 +188,47 @@ impl BlsServer {
             part_states: Arc::new(Mutex::new(HashMap::new())),
             latest_clipboard: Arc::new(RwLock::new(None)),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+            session_ciphers: Arc::new(Mutex::new(HashMap::new())),
+            handshake: ReceiverHandshake::new(),
         }
+    }
+
+    /// Asks the user (when Quick Save is off) and applies the PIN check.
+    /// Both the small-file and large-file paths funnel through here.
+    async fn authorize(&self, pin: Option<&str>, session_id: &str, info: Option<PendingSessionInfo>) -> Result<()> {
+        let cfg = self.config.read().await.clone();
+        if let Some(expected) = &cfg.require_pin {
+            if pin != Some(expected.as_str()) {
+                return Err(TransferError::Remote("Invalid or missing PIN".into()));
+            }
+        }
+        if !cfg.quick_save {
+            let (tx, rx) = oneshot::channel();
+            let info = info.ok_or_else(|| TransferError::Remote("missing session info".into()))?;
+            self.pending_approvals
+                .lock()
+                .await
+                .insert(session_id.to_string(), (info, tx));
+            let approved = tokio::time::timeout(APPROVAL_TIMEOUT, rx)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or(false);
+            // Always clean up, whether approved, declined, timed out, or peer vanished.
+            self.pending_approvals.lock().await.remove(session_id);
+            if !approved {
+                return Err(TransferError::Remote("Declined by receiver".into()));
+            }
+        }
+        Ok(())
+    }
+
+    async fn store_cipher(&self, session_id: &str, cipher: SessionCipher) {
+        self.session_ciphers.lock().await.insert(session_id.to_string(), cipher);
+    }
+
+    async fn cipher_for(&self, session_id: &str) -> Option<SessionCipher> {
+        self.session_ciphers.lock().await.get(session_id).cloned()
     }
 
     pub async fn update_policy(
@@ -213,7 +269,15 @@ impl BlsServer {
         tracing::info!("BetterLocalSend server listening on {bind_addr}");
 
         loop {
-            let (stream, peer_addr) = listener.accept().await?;
+            // A single failed accept must not kill the whole receiver.
+            let (stream, peer_addr) = match listener.accept().await {
+                Ok(pair) => pair,
+                Err(e) => {
+                    tracing::warn!("accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            };
             let _ = stream.set_nodelay(true);
             let srv = Arc::clone(&self);
             tokio::spawn(async move {
@@ -255,8 +319,24 @@ impl BlsServer {
                     write_control_frame(&mut writer, &ControlResponse::SessionAccepted(resp)).await?;
                 }
                 ControlRequest::PushChunk(header) => {
+                    // Cap the allocation before trusting the header's length.
+                    if header.wire_len as u64 > MAX_WIRE_CHUNK {
+                        write_control_frame(
+                            &mut writer,
+                            &ControlResponse::ChunkAck {
+                                file_id: header.file_id,
+                                chunk_index: header.chunk_index,
+                                ok: false,
+                                error: Some("chunk exceeds maximum size".into()),
+                            },
+                        )
+                        .await?;
+                        continue;
+                    }
                     let mut wire_buf = vec![0u8; header.wire_len as usize];
-                    reader.read_exact(&mut wire_buf).await?;
+                    tokio::time::timeout(IO_TIMEOUT, reader.read_exact(&mut wire_buf))
+                        .await
+                        .map_err(|_| TransferError::Remote("chunk read timed out".into()))??;
                     let resp = match self.handle_push_chunk(&header, &wire_buf).await {
                         Ok(()) => ControlResponse::ChunkAck {
                             file_id: header.file_id,
@@ -273,20 +353,43 @@ impl BlsServer {
                     };
                     write_control_frame(&mut writer, &resp).await?;
                 }
-                ControlRequest::PushSmallBatch { session_id: _, count } => {
-                    let resp = match self.handle_small_batch(&mut reader, count).await {
-                        Ok(received_count) => ControlResponse::BatchAck {
-                            received_count,
-                            ok: true,
-                            error: None,
-                        },
-                        Err(e) => ControlResponse::BatchAck {
-                            received_count: 0,
-                            ok: false,
-                            error: Some(e.to_string()),
-                        },
-                    };
-                    write_control_frame(&mut writer, &resp).await?;
+                ControlRequest::PushSmallBatch(batch_req) => {
+                    let session_id = batch_req.session_id.clone();
+                    match self.handle_small_batch_handshake(batch_req).await {
+                        Ok((count, resp)) => {
+                            // Acknowledge the handshake before the payload frames arrive.
+                            write_control_frame(
+                                &mut writer,
+                                &ControlResponse::SmallBatchAccepted(resp),
+                            )
+                            .await?;
+                            let result = self.handle_small_batch(&mut reader, session_id, count).await;
+                            let resp = match result {
+                                Ok(received_count) => ControlResponse::BatchAck {
+                                    received_count,
+                                    ok: true,
+                                    error: None,
+                                },
+                                Err(e) => ControlResponse::BatchAck {
+                                    received_count: 0,
+                                    ok: false,
+                                    error: Some(e.to_string()),
+                                },
+                            };
+                            write_control_frame(&mut writer, &resp).await?;
+                        }
+                        Err(e) => {
+                            write_control_frame(
+                                &mut writer,
+                                &ControlResponse::SmallBatchAccepted(SmallBatchResponse {
+                                    accepted: false,
+                                    reason: Some(e.to_string()),
+                                    receiver_public_key: Vec::new(),
+                                }),
+                            )
+                            .await?;
+                        }
+                    }
                 }
                 ControlRequest::SyncClipboard(payload) => {
                     *self.latest_clipboard.write().await = Some(payload);
@@ -305,41 +408,39 @@ impl BlsServer {
 
     async fn handle_start_session(&self, req: TransferSessionRequest) -> Result<TransferSessionResponse> {
         let cfg = self.config.read().await.clone();
-        if let Some(expected_pin) = &cfg.require_pin {
-            if req.pin.as_deref() != Some(expected_pin.as_str()) {
-                return Ok(TransferSessionResponse {
-                    accepted: false,
-                    session_id: req.session_id,
-                    file_statuses: Vec::new(),
-                    reason: Some("Invalid or missing PIN".into()),
-                });
-            }
+        let total_bytes = req.files.iter().map(|f| f.size).sum();
+        let info = PendingSessionInfo {
+            session_id: req.session_id.clone(),
+            sender_alias: req.sender_alias.clone(),
+            file_count: req.files.len(),
+            total_bytes,
+            file_names: req.files.iter().take(5).map(|f| f.relative_path.clone()).collect(),
+        };
+        if let Err(e) = self.authorize(req.pin.as_deref(), &req.session_id, Some(info)).await {
+            return Ok(TransferSessionResponse {
+                accepted: false,
+                session_id: req.session_id,
+                file_statuses: Vec::new(),
+                reason: Some(e.to_string()),
+                receiver_public_key: Vec::new(),
+            });
         }
 
-        if !cfg.quick_save {
-            let (tx, rx) = oneshot::channel();
-            let total_bytes = req.files.iter().map(|f| f.size).sum();
-            let info = PendingSessionInfo {
-                session_id: req.session_id.clone(),
-                sender_alias: req.sender_alias.clone(),
-                file_count: req.files.len(),
-                total_bytes,
-                file_names: req.files.iter().take(5).map(|f| f.relative_path.clone()).collect(),
-            };
-            self.pending_approvals
-                .lock()
-                .await
-                .insert(req.session_id.clone(), (info, tx));
-            let approved = rx.await.unwrap_or(false);
-            if !approved {
-                return Ok(TransferSessionResponse {
-                    accepted: false,
-                    session_id: req.session_id,
-                    file_statuses: Vec::new(),
-                    reason: Some("Declined by receiver".into()),
-                });
-            }
+        // The session is authorised; derive the AEAD key from the handshake.
+        if req.sender_public_key.len() != 32 {
+            return Ok(TransferSessionResponse {
+                accepted: false,
+                session_id: req.session_id,
+                file_statuses: Vec::new(),
+                reason: Some("Missing or invalid sender public key".into()),
+                receiver_public_key: Vec::new(),
+            });
         }
+        let mut peer_key = [0u8; 32];
+        peer_key.copy_from_slice(&req.sender_public_key);
+        let cipher = self.handshake.complete(peer_key, &req.session_id);
+        self.store_cipher(&req.session_id, cipher).await;
+        let receiver_public_key = self.handshake.public_key().to_vec();
 
         let mut session_files = HashMap::new();
         let mut file_statuses = Vec::with_capacity(req.files.len());
@@ -389,6 +490,16 @@ impl BlsServer {
                     }
                 }
                 // Pre-allocate .bls-part once per file instead of checking metadata on every chunk.
+                // Refuse to reserve an unbounded size a peer merely declared.
+                if f.size > crate::crypto::MAX_FILE_SIZE {
+                    return Ok(TransferSessionResponse {
+                        accepted: false,
+                        session_id: req.session_id,
+                        file_statuses: Vec::new(),
+                        reason: Some(format!("file {} exceeds max size", f.relative_path)),
+                        receiver_public_key: Vec::new(),
+                    });
+                }
                 let part_file = OpenOptions::new()
                     .create(true)
                     .write(true)
@@ -424,7 +535,39 @@ impl BlsServer {
             session_id: req.session_id,
             file_statuses,
             reason: None,
+            receiver_public_key,
         })
+    }
+
+    /// Small-file path handshake: same PIN + approval gate as the large-file path,
+    /// then derives the AEAD key so each payload frame can be authenticated.
+    async fn handle_small_batch_handshake(
+        &self,
+        req: SmallBatchRequest,
+    ) -> Result<(u32, SmallBatchResponse)> {
+        let info = PendingSessionInfo {
+            session_id: req.session_id.clone(),
+            sender_alias: req.sender_alias.clone(),
+            file_count: req.count as usize,
+            total_bytes: 0,
+            file_names: Vec::new(),
+        };
+        self.authorize(req.pin.as_deref(), &req.session_id, Some(info)).await?;
+        if req.sender_public_key.len() != 32 {
+            return Err(TransferError::Handshake("invalid sender public key".into()));
+        }
+        let mut peer_key = [0u8; 32];
+        peer_key.copy_from_slice(&req.sender_public_key);
+        let cipher = self.handshake.complete(peer_key, &req.session_id);
+        self.store_cipher(&req.session_id, cipher).await;
+        Ok((
+            req.count,
+            SmallBatchResponse {
+                accepted: true,
+                reason: None,
+                receiver_public_key: self.handshake.public_key().to_vec(),
+            },
+        ))
     }
 
     async fn handle_push_chunk(&self, header: &ChunkHeader, wire_buf: &[u8]) -> Result<()> {
@@ -437,12 +580,21 @@ impl BlsServer {
                 .ok_or_else(|| TransferError::Remote("unknown session or file_id".into()))?
         };
 
-        let decrypted_buf: Option<Vec<u8>> = if header.encrypted {
-            Some(decrypt_chunk(&header.session_id, header.chunk_index, wire_buf)?)
+        let decrypted: Option<Vec<u8>> = if header.encrypted {
+            let cipher = self
+                .cipher_for(&header.session_id)
+                .await
+                .ok_or_else(|| TransferError::Handshake("no session key for chunk".into()))?;
+            if header.nonce.len() != crate::crypto::NONCE_LEN {
+                return Err(TransferError::Handshake("chunk nonce missing or wrong length".into()));
+            }
+            let mut nonce = [0u8; crate::crypto::NONCE_LEN];
+            nonce.copy_from_slice(&header.nonce);
+            Some(cipher.decrypt(&nonce, wire_buf, &header.aad())?)
         } else {
             None
         };
-        let payload_slice: &[u8] = decrypted_buf.as_deref().unwrap_or(wire_buf);
+        let payload_slice: &[u8] = decrypted.as_deref().unwrap_or(wire_buf);
 
         let raw_data: std::borrow::Cow<'_, [u8]> = if header.compressed {
             std::borrow::Cow::Owned(decompress_exact(payload_slice, header.raw_len as usize)?)
@@ -520,22 +672,43 @@ impl BlsServer {
     async fn handle_small_batch<R: AsyncReadExt + Unpin>(
         &self,
         reader: &mut R,
+        session_id: String,
         count: u32,
     ) -> Result<u32> {
+        // Frames are only honoured for a session that passed the handshake.
+        let cipher = self
+            .cipher_for(&session_id)
+            .await
+            .ok_or_else(|| TransferError::Handshake("small batch without handshake".into()))?;
         let mut received = 0u32;
         for _ in 0..count {
             let hdr_len = reader.read_u32().await? as usize;
+            if hdr_len as u64 > MAX_CONTROL_FRAME as u64 {
+                return Err(TransferError::Oversized(format!("small-file header {hdr_len}")));
+            }
             let mut hdr_buf = vec![0u8; hdr_len];
             reader.read_exact(&mut hdr_buf).await?;
             let entry: SmallFileEntryHeader = serde_json::from_slice(&hdr_buf)?;
+            if entry.wire_len > MAX_SMALL_FILE {
+                return Err(TransferError::Oversized(format!("small-file payload {}", entry.wire_len)));
+            }
 
             let mut wire_buf = vec![0u8; entry.wire_len as usize];
-            reader.read_exact(&mut wire_buf).await?;
+            tokio::time::timeout(IO_TIMEOUT, reader.read_exact(&mut wire_buf))
+                .await
+                .map_err(|_| TransferError::Remote("small-file read timed out".into()))??;
+            if entry.nonce.len() != crate::crypto::NONCE_LEN {
+                return Err(TransferError::Handshake("small-file nonce missing".into()));
+            }
+            let mut nonce = [0u8; crate::crypto::NONCE_LEN];
+            nonce.copy_from_slice(&entry.nonce);
+            let aad = entry.aad();
+            let decrypted = cipher.decrypt(&nonce, &wire_buf, &aad)?;
 
             let raw_data = if entry.compressed {
-                decompress_exact(&wire_buf, entry.raw_len as usize)?
+                decompress_exact(&decrypted, entry.raw_len as usize)?
             } else {
-                wire_buf
+                decrypted
             };
 
             let actual_hash = blake3::hash(&raw_data).to_hex().to_string();
@@ -824,14 +997,37 @@ impl BlsClient {
             let mut reader = BufReader::new(rx);
             let mut writer = BufWriter::with_capacity(512 * 1024, tx);
 
+            // Handshake: ephemeral key, PIN, and the batch description.
+            let handshake = SenderHandshake::new();
             write_control_frame(
                 &mut writer,
-                &ControlRequest::PushSmallBatch {
+                &ControlRequest::PushSmallBatch(SmallBatchRequest {
                     session_id: session_id.clone(),
+                    sender_alias: self.sender_alias.clone(),
                     count: small_files.len() as u32,
-                },
+                    pin: self.pin.clone(),
+                    sender_public_key: handshake.public_key().to_vec(),
+                }),
             )
             .await?;
+
+            let cipher = match read_control_frame::<_, ControlResponse>(&mut reader).await? {
+                ControlResponse::SmallBatchAccepted(r) if r.accepted => {
+                    if r.receiver_public_key.len() != 32 {
+                        return Err(TransferError::Handshake("missing receiver public key".into()));
+                    }
+                    let mut peer = [0u8; 32];
+                    peer.copy_from_slice(&r.receiver_public_key);
+                    handshake.complete(peer, &session_id)
+                }
+                ControlResponse::SmallBatchAccepted(r) => {
+                    return Err(TransferError::Remote(
+                        r.reason.unwrap_or_else(|| "batch rejected".into()),
+                    ));
+                }
+                ControlResponse::Error(e) => return Err(TransferError::Remote(e)),
+                _ => return Err(TransferError::Remote("unexpected batch response".into())),
+            };
 
             for (path, rel_path) in &small_files {
                 if let Some(ctrl) = &control {
@@ -850,17 +1046,24 @@ impl BlsClient {
                     ctrl.add_sent_bytes(raw.len() as u64);
                 }
 
+                let nonce = random_nonce();
+                // wire_len must be the ciphertext length (plaintext + tag); the server
+                // reads exactly this many bytes before decrypting.
                 let hdr = SmallFileEntryHeader {
                     relative_path: rel_path.clone(),
                     raw_len: raw.len() as u64,
-                    wire_len: wire.len() as u64,
+                    wire_len: (wire.len() + crate::crypto::AEAD_TAG_LEN) as u64,
                     compressed,
                     blake3_hash: hash,
+                    nonce: nonce.to_vec(),
                 };
+                let payload = cipher.encrypt(&nonce, &wire, &hdr.aad())?;
+                debug_assert_eq!(payload.len(), hdr.wire_len as usize);
+
                 let hdr_bytes = serde_json::to_vec(&hdr)?;
                 writer.write_u32(hdr_bytes.len() as u32).await?;
                 writer.write_all(&hdr_bytes).await?;
-                writer.write_all(&wire).await?;
+                writer.write_all(&payload).await?;
                 files_sent += 1;
             }
             writer.flush().await?;
@@ -898,11 +1101,12 @@ impl BlsClient {
                 });
             }
 
-            // Control handshake
+            // Control handshake with the ephemeral X25519 exchange.
             let ctrl_stream = TcpStream::connect(addr).await?;
             let (rx, tx) = ctrl_stream.into_split();
             let mut reader = BufReader::new(rx);
             let mut writer = BufWriter::new(tx);
+            let handshake = SenderHandshake::new();
             write_control_frame(
                 &mut writer,
                 &ControlRequest::StartSession(TransferSessionRequest {
@@ -910,6 +1114,7 @@ impl BlsClient {
                     sender_alias: self.sender_alias.clone(),
                     files: manifests.clone(),
                     pin: self.pin.clone(),
+                    sender_public_key: handshake.public_key().to_vec(),
                 }),
             )
             .await?;
@@ -924,6 +1129,12 @@ impl BlsClient {
                     resp.reason.unwrap_or_else(|| "session rejected".into()),
                 ));
             }
+            if resp.receiver_public_key.len() != 32 {
+                return Err(TransferError::Handshake("missing receiver public key".into()));
+            }
+            let mut peer_pub = [0u8; 32];
+            peer_pub.copy_from_slice(&resp.receiver_public_key);
+            let session_cipher = Arc::new(handshake.complete(peer_pub, &session_id));
 
             // Build work queue of missing chunks
             #[derive(Clone)]
@@ -975,6 +1186,7 @@ impl BlsClient {
                 let b_raw = Arc::clone(&bytes_raw);
                 let b_wire = Arc::clone(&bytes_wire);
                 let ctrl_clone = control.clone();
+                let cipher_clone = Arc::clone(&session_cipher);
                 let worker_addr = addrs[worker_idx % addrs.len()];
                 handles.push(tokio::spawn(async move {
                     let stream = match TcpStream::connect(worker_addr).await {
@@ -1033,23 +1245,29 @@ impl BlsClient {
                             } else {
                                 (raw_buf, false)
                             };
-                            let wire_buf = encrypt_chunk(&sid, job.chunk_index, &wire_buf)?;
 
-                            b_raw.fetch_add(raw_len, Ordering::Relaxed);
-                            b_wire.fetch_add(wire_buf.len() as u64, Ordering::Relaxed);
-
+                            // Build the header first so its AAD is authenticated with the payload.
+                            // wire_len = compressed len + 16-byte Poly1305 tag, known before encrypt.
+                            let nonce = random_nonce();
                             let hdr = ChunkHeader {
                                 session_id: sid.clone(),
                                 file_id: job.file_id,
                                 chunk_index: job.chunk_index,
                                 raw_len: raw_len as u32,
-                                wire_len: wire_buf.len() as u32,
+                                wire_len: (wire_buf.len() + crate::crypto::AEAD_TAG_LEN) as u32,
                                 compressed,
                                 blake3_hash: chunk_hash,
                                 encrypted: true,
+                                nonce: nonce.to_vec(),
                             };
+                            let wire_ct = cipher_clone.encrypt(&nonce, &wire_buf, &hdr.aad())?;
+                            debug_assert_eq!(wire_ct.len(), hdr.wire_len as usize);
+
+                            b_raw.fetch_add(raw_len, Ordering::Relaxed);
+                            b_wire.fetch_add(wire_ct.len() as u64, Ordering::Relaxed);
+
                             write_control_frame_buffered(&mut writer, &ControlRequest::PushChunk(hdr)).await?;
-                            writer.write_all(&wire_buf).await?;
+                            writer.write_all(&wire_ct).await?;
                             sent_lens.push(raw_len);
                         }
                         writer.flush().await?;
@@ -1156,9 +1374,16 @@ async fn read_control_frame<R: AsyncReadExt + Unpin, T: for<'de> Deserialize<'de
     if &magic != WIRE_MAGIC {
         return Err(TransferError::InvalidMagic);
     }
-    let len = reader.read_u32().await? as usize;
-    let mut buf = vec![0u8; len];
-    reader.read_exact(&mut buf).await?;
+    let len = reader.read_u32().await?;
+    if len > MAX_CONTROL_FRAME {
+        return Err(TransferError::Oversized(format!(
+            "control frame {len} bytes exceeds {MAX_CONTROL_FRAME}"
+        )));
+    }
+    let mut buf = vec![0u8; len as usize];
+    if tokio::time::timeout(IO_TIMEOUT, reader.read_exact(&mut buf)).await.is_err() {
+        return Err(TransferError::Remote("control frame read timed out".into()));
+    }
     Ok(serde_json::from_slice(&buf)?)
 }
 

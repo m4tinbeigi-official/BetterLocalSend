@@ -58,6 +58,21 @@ pub struct TransferSessionRequest {
     pub files: Vec<FileManifest>,
     #[serde(default)]
     pub pin: Option<String>,
+    /// Sender's ephemeral X25519 public key for this session.
+    #[serde(default)]
+    pub sender_public_key: Vec<u8>,
+}
+
+/// Sent in reply once the receiver has decided, carrying the receiver's public key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferSessionResponse {
+    pub accepted: bool,
+    pub session_id: String,
+    pub file_statuses: Vec<FileResumeStatus>,
+    pub reason: Option<String>,
+    /// Receiver's X25519 public key, present only when the session was accepted.
+    #[serde(default)]
+    pub receiver_public_key: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,14 +81,6 @@ pub struct FileResumeStatus {
     /// Chunk indices already verified and persisted on the receiver.
     pub completed_chunks: Vec<u64>,
     pub already_complete: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TransferSessionResponse {
-    pub accepted: bool,
-    pub session_id: String,
-    pub file_statuses: Vec<FileResumeStatus>,
-    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +94,41 @@ pub struct ChunkHeader {
     pub blake3_hash: String,
     #[serde(default)]
     pub encrypted: bool,
+    /// Random per-chunk nonce. Never reused, so keystream reuse is impossible.
+    #[serde(default)]
+    pub nonce: Vec<u8>,
+}
+
+impl ChunkHeader {
+    /// Builds the AEAD associated data so lengths and indices are authenticated.
+    pub fn aad(&self) -> Vec<u8> {
+        format!(
+            "{}|{}|{}|{}|{}|{}",
+            self.session_id, self.file_id, self.chunk_index, self.raw_len, self.wire_len, self.compressed
+        )
+        .into_bytes()
+    }
+}
+
+/// First message on the small-file path, so it can be authenticated the same way
+/// as a large-file session instead of bypassing the gate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmallBatchRequest {
+    pub session_id: String,
+    pub sender_alias: String,
+    pub count: u32,
+    #[serde(default)]
+    pub pin: Option<String>,
+    #[serde(default)]
+    pub sender_public_key: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmallBatchResponse {
+    pub accepted: bool,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub receiver_public_key: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +138,20 @@ pub struct SmallFileEntryHeader {
     pub wire_len: u64,
     pub compressed: bool,
     pub blake3_hash: String,
+    /// Random per-frame nonce.
+    #[serde(default)]
+    pub nonce: Vec<u8>,
+}
+
+impl SmallFileEntryHeader {
+    /// AEAD associated data binding lengths and path to the ciphertext.
+    pub fn aad(&self) -> Vec<u8> {
+        format!(
+            "{}|{}|{}|{}",
+            self.relative_path, self.raw_len, self.wire_len, self.compressed
+        )
+        .into_bytes()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,7 +175,8 @@ pub enum ControlRequest {
     Ping,
     StartSession(TransferSessionRequest),
     PushChunk(ChunkHeader),
-    PushSmallBatch { session_id: String, count: u32 },
+    /// Small-file batch handshake; carries PIN and the sender's public key.
+    PushSmallBatch(SmallBatchRequest),
     SyncClipboard(ClipboardPayload),
     ListSharedFolder,
     PullSharedFile { relative_path: String },
@@ -132,6 +189,8 @@ pub enum ControlResponse {
     SessionAccepted(TransferSessionResponse),
     ChunkAck { file_id: String, chunk_index: u64, ok: bool, error: Option<String> },
     BatchAck { received_count: u32, ok: bool, error: Option<String> },
+    /// Reply to a small-file handshake, carrying the receiver's public key when accepted.
+    SmallBatchAccepted(SmallBatchResponse),
     ClipboardAck { ok: bool },
     SharedFolderList(Vec<RemoteFileEntry>),
     PullFileReady { size: u64, blake3_hash: String },
