@@ -108,10 +108,7 @@ jobs:
             APP_DIR="build-$ARCH/Build/Products/Release/better_localsend.app"
             mkdir -p "$APP_DIR/Contents/Frameworks"
             cp "target/$RUST_TARGET/release/libbls_ffi.dylib" "$APP_DIR/Contents/Frameworks/"
-            mkdir -p "dist-$LABEL"
-            cp -R "$APP_DIR" "dist-$LABEL/BetterLocalSend.app"
-            cp "target/$RUST_TARGET/release/bls-cli" "dist-$LABEL/"
-            (cd "dist-$LABEL" && zip -r "../BetterLocalSend-macos-$LABEL.zip" .)
+            cp "target/$RUST_TARGET/release/bls-cli" "$APP_DIR/Contents/MacOS/bls-cli"
             mkdir -p "dmg-$LABEL"
             cp -R "$APP_DIR" "dmg-$LABEL/BetterLocalSend.app"
             ln -s /Applications "dmg-$LABEL/Applications"
@@ -122,9 +119,7 @@ jobs:
           name: BetterLocalSend-macos
           path: |
             BetterLocalSend-macos-apple-silicon.dmg
-            BetterLocalSend-macos-apple-silicon.zip
             BetterLocalSend-macos-intel.dmg
-            BetterLocalSend-macos-intel.zip
 
   build-windows:
     runs-on: windows-latest
@@ -148,29 +143,24 @@ jobs:
           flutter create --platforms=windows --project-name better_localsend .
           flutter pub get
           flutter build windows --release
-      - name: Package Windows 64-bit (.exe installer + .zip) & 32-bit (CLI + DLL .zip)
+      - name: Package Windows 64-bit (.exe installer) & 32-bit (CLI .exe)
         shell: pwsh
         run: |
           $out = "app/build/windows/x64/runner/Release"
           Copy-Item "target/x86_64-pc-windows-msvc/release/bls_ffi.dll" "$out/"
           Copy-Item "target/x86_64-pc-windows-msvc/release/bls-cli.exe" "$out/"
-          Compress-Archive -Path "$out/*" -DestinationPath "BetterLocalSend-windows-x64.zip"
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
           & $iscc "packaging\windows\installer.iss"
-          New-Item -ItemType Directory -Force -Path "dist-win32" | Out-Null
-          Copy-Item "target/i686-pc-windows-msvc/release/bls_ffi.dll" "dist-win32/"
-          Copy-Item "target/i686-pc-windows-msvc/release/bls-cli.exe" "dist-win32/"
-          Compress-Archive -Path "dist-win32/*" -DestinationPath "BetterLocalSend-windows-x86-cli.zip"
+          Copy-Item "target/i686-pc-windows-msvc/release/bls-cli.exe" "BetterLocalSend-windows-x86-cli.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: BetterLocalSend-windows
           path: |
             BetterLocalSend-windows-x64-setup.exe
-            BetterLocalSend-windows-x64.zip
-            BetterLocalSend-windows-x86-cli.zip
+            BetterLocalSend-windows-x86-cli.exe
 
   release:
     needs: [rust-test, build-android, build-macos, build-windows]
@@ -187,9 +177,6 @@ jobs:
           files: |
             artifacts/BetterLocalSend-android/BetterLocalSend-android.apk
             artifacts/BetterLocalSend-macos/BetterLocalSend-macos-apple-silicon.dmg
-            artifacts/BetterLocalSend-macos/BetterLocalSend-macos-apple-silicon.zip
             artifacts/BetterLocalSend-macos/BetterLocalSend-macos-intel.dmg
-            artifacts/BetterLocalSend-macos/BetterLocalSend-macos-intel.zip
             artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x64-setup.exe
-            artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x64.zip
-            artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x86-cli.zip
+            artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x86-cli.exe

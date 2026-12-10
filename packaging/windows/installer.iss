@@ -1,6 +1,6 @@
 [Setup]
 AppName=BetterLocalSend
-AppVersion=0.1.2
+AppVersion=0.1.3
 AppPublisher=BetterLocalSend Contributors
 AppPublisherURL=https://m4tinbeigi-official.github.io/BetterLocalSend/
 DefaultDirName={autopf}\BetterLocalSend

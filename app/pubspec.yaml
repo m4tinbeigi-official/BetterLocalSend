@@ -1,7 +1,7 @@
 name: better_localsend
 description: Ultra-fast cross-platform file transfer powered by Rust core (bls-core).
 publish_to: "none"
-version: 0.1.2+3
+version: 0.1.3+4
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
