@@ -7,9 +7,6 @@
   <meta name="description" content="Open-source local network file transfer for Android, iOS, macOS, Linux, and Windows using parallel chunked streams, hybrid multi-link, adaptive Zstd, BLAKE3 verification, and approval-gated QR share." />
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
   <link rel="apple-touch-icon" href="assets/icon.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #f7f5f0;
@@ -53,10 +50,6 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       line-height: 1.65;
       -webkit-font-smoothing: antialiased;
-    }
-
-    html[dir="rtl"] body {
-      font-family: "Vazirmatn", Tahoma, -apple-system, BlinkMacSystemFont, sans-serif;
     }
 
     .skip-link {
@@ -721,7 +714,6 @@
         <a href="#cli" data-i18n="navCli">CLI</a>
         <a href="#creator" data-i18n="navCreator">Creator</a>
         <a href="https://github.com/m4tinbeigi-official/BetterLocalSend" target="_blank" rel="noopener">GitHub</a>
-        <button type="button" class="theme-btn" id="lang-toggle">فارسی</button>
         <button type="button" class="theme-btn" id="theme-toggle" aria-pressed="false">Dark theme</button>
       </nav>
     </div>
@@ -967,7 +959,7 @@
       <h2>Creator</h2>
       <div class="creator-card">
         <div>
-          <h3 style="margin:0 0 4px;">ریک سانچز (Rick Sanchez)</h3>
+          <h3 style="margin:0 0 4px;">Rick Sanchez</h3>
           <p style="margin:0;color:var(--muted);">Creator &amp; Lead Developer of BetterLocalSend</p>
         </div>
         <div class="creator-links">
@@ -1115,60 +1107,6 @@
           tagLabel.textContent = 'Unavailable';
           stateBox.textContent = 'Could not load release metadata from GitHub API. Use the Releases link to download directly.';
         });
-
-      const i18n = {
-        en: {
-          skip: 'Skip to content',
-          navFeatures: 'Features',
-          navArch: 'Architecture',
-          navComp: 'Comparison',
-          navCli: 'CLI',
-          navCreator: 'Creator',
-          heroTitle: 'Send files across your local network at wire speed.',
-          heroLead: 'BetterLocalSend is an open-source transfer engine written in Rust with a Flutter interface for Android, iOS, macOS, Linux, and Windows. It splits large files across parallel streams, batches tiny files into one continuous stream, and verifies every chunk with BLAKE3.',
-          featuresTitle: 'All Features & Options',
-          featuresLead: "Every option built into BetterLocalSend to eliminate LocalSend's bottlenecks and give you full real-time control across Android, iOS, macOS, Linux, and Windows.",
-          fBroadcastTitle: 'Multi-Recipient Live Broadcast & Priority',
-          fBroadcastBody: 'Send selected files to multiple devices simultaneously or in priority order. Reorder anytime with "Send First" and monitor live per-person progress, MB/s, and Pause/Resume/Cancel controls.',
-          fQrTitle: 'Instant QR Share with Mandatory Approval',
-          fQrBody: 'Generate a scannable QR code for your selected files. Visitors appear in real time with Name & IP and cannot download anything until you explicitly click Approve.'
-        },
-        fa: {
-          skip: 'پرش به محتوا',
-          navFeatures: 'امکانات',
-          navArch: 'معماری',
-          navComp: 'مقایسه',
-          navCli: 'خط فرمان',
-          navCreator: 'سازنده',
-          heroTitle: 'ارسال فایل در شبکه محلی با نهایت سرعت سخت‌افزار.',
-          heroLead: 'BetterLocalSend یک موتور انتقال متن‌باز با هسته Rust و رابط Flutter برای اندروید، آیفون، مک، لینوکس و ویندوز است. فایل‌های حجیم را روی کانال‌های موازی می‌فرستد، فایل‌های کوچک را یکجا دسته‌بندی می‌کند و هر تکه را با BLAKE3 راستی‌آزمایی می‌نماید.',
-          featuresTitle: 'تمامی امکانات و آپشن‌ها',
-          featuresLead: 'هر آنچه برای برطرف کردن محدودیت‌های LocalSend و کنترل کامل و لحظه‌ای انتقال فایل بین اندروید، آیفون، مک، لینوکس و ویندوز نیاز دارید.',
-          fBroadcastTitle: 'ارسال هم‌زمان و اولویت‌بندی به چند نفر',
-          fBroadcastBody: 'فایل‌های انتخاب‌شده را هم‌زمان یا به ترتیب اولویت برای چند دستگاه بفرستید. در هر لحظه با دکمه «ارسال اول» ترتیب را عوض کنید و وضعیت و سرعت زنده هر شخص را ببینید.',
-          fQrTitle: 'اشتراک QR فوری با تایید اجباری ارسال‌کننده',
-          fQrBody: 'برای فایل‌های انتخابی QR بسازید؛ هر کسی اسکن کند با نام و IP در لحظه نمایش داده می‌شود و تا زمانی که خودتان تایید (Approve) نکنید هیچ فایلی دانلود نمی‌شود.'
-        }
-      };
-
-      const langBtn = document.getElementById('lang-toggle');
-      function applyLang(lang) {
-        const dict = i18n[lang] || i18n.en;
-        root.setAttribute('lang', lang);
-        root.setAttribute('dir', lang === 'fa' ? 'rtl' : 'ltr');
-        langBtn.textContent = lang === 'fa' ? 'English' : 'فارسی';
-        document.querySelectorAll('[data-i18n]').forEach((el) => {
-          const k = el.getAttribute('data-i18n');
-          if (dict[k]) el.textContent = dict[k];
-        });
-        localStorage.setItem('bls-lang', lang);
-      }
-      const savedLang = localStorage.getItem('bls-lang');
-      if (savedLang === 'fa' || savedLang === 'en') applyLang(savedLang);
-      langBtn.addEventListener('click', () => {
-        const next = root.getAttribute('lang') === 'fa' ? 'en' : 'fa';
-        applyLang(next);
-      });
     })();
   </script>
 </body>
