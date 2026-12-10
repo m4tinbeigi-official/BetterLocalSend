@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BetterLocalSend — Ultra-Fast Cross-Platform Local File Transfer</title>
+  <meta name="description" content="Open-source, multi-stream local file transfer & sync powered by Rust and Flutter for Android, iOS, Windows, and macOS." />
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-2: #162036;
+      --border: #24324d;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --good: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #0f1f3d 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+    header {
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+      position: sticky;
+      top: 0;
+      background: rgba(7, 11, 20, 0.85);
+      z-index: 10;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+    }
+    .brand { font-weight: 700; font-size: 1.15rem; color: #fff; display: flex; align-items: center; gap: 10px; }
+    .badge {
+      font-size: 0.75rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .nav-links { display: flex; gap: 20px; font-size: 0.95rem; }
+    .hero { padding: 72px 0 48px; text-align: center; }
+    .hero h1 {
+      font-size: clamp(2.1rem, 5vw, 3.4rem);
+      line-height: 1.15;
+      margin: 0 0 18px;
+      background: linear-gradient(90deg, #fff, var(--accent), var(--accent-2));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .hero p {
+      max-width: 680px;
+      margin: 0 auto 28px;
+      color: var(--muted);
+      font-size: 1.12rem;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 20px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: #fff;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); border-color: var(--accent); }
+    .btn.primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #07101f;
+      border: none;
+    }
+    section { padding: 40px 0; }
+    h2 { font-size: 1.65rem; margin: 0 0 18px; color: #fff; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 1.08rem; color: #fff; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    th, td {
+      padding: 14px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.94rem;
+    }
+    th { background: var(--surface-2); color: #fff; }
+    tr:last-child td { border-bottom: none; }
+    .good { color: var(--good); font-weight: 600; }
+    pre {
+      background: #050811;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      overflow-x: auto;
+      font-size: 0.88rem;
+      color: #cbd5e1;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 44px;
+      color: var(--muted);
+      font-size: 0.9rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <div class="brand">
+        <span>BetterLocalSend</span>
+        <span class="badge" id="version-badge">v0.1.0</span>
+      </div>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#comparison">Comparison</a>
+        <a href="#quickstart">CLI &amp; Build</a>
+        <a href="https://github.com/m4tinbeigi-official/BetterLocalSend" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1>Local File Transfer, Multiplied in Speed.</h1>
+      <p>
+        An open-source, cross-platform local network transfer &amp; sync engine built with
+        <strong>Rust</strong> and <strong>Flutter</strong> for Android, iOS, Windows, and macOS.
+        Zero cloud, zero accounts, maximum LAN throughput.
+      </p>
+      <div class="cta-row">
+        <a class="btn primary" id="latest-release-btn" href="https://github.com/m4tinbeigi-official/BetterLocalSend/releases/latest" target="_blank" rel="noopener">
+          Download Latest Release
+        </a>
+        <a class="btn" href="https://github.com/m4tinbeigi-official/BetterLocalSend/releases" target="_blank" rel="noopener">
+          Android APK / macOS / Windows
+        </a>
+        <a class="btn" href="https://github.com/m4tinbeigi-official/BetterLocalSend" target="_blank" rel="noopener">
+          Star on GitHub
+        </a>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>Core Capabilities</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Parallel Multi-Stream Engine</h3>
+          <p>Splits large files into 2 MiB chunks and transfers them across 4–16 parallel TCP streams to saturate Wi-Fi and LAN links.</p>
+        </div>
+        <div class="card">
+          <h3>Small-File Stream Batching</h3>
+          <p>Bundles files under 256 KiB into a single continuous binary stream, eliminating per-file handshake overhead on large folders.</p>
+        </div>
+        <div class="card">
+          <h3>Adaptive Zstd Compression</h3>
+          <p>Compresses text, source code, and logs on the fly while automatically skipping already-compressed formats like MP4, JPG, ZIP, and APK.</p>
+        </div>
+        <div class="card">
+          <h3>Pause, Resume &amp; BLAKE3</h3>
+          <p>Tracks completed chunks in <code>.bls-state.json</code>, verifies every chunk with BLAKE3, and skips identical existing files automatically.</p>
+        </div>
+        <div class="card">
+          <h3>Two-Way Web Share + QR</h3>
+          <p>Host a browser interface where any device on the network can both download shared files and drag-and-drop upload back to you.</p>
+        </div>
+        <div class="card">
+          <h3>Clipboard Sync &amp; Remote Browse</h3>
+          <p>Push live clipboard snippets across devices and browse or pull files from a peer's permissioned shared folder.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="comparison">
+      <h2>BetterLocalSend vs LocalSend</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Capability</th>
+            <th>LocalSend</th>
+            <th>BetterLocalSend</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Transfer Transport</td>
+            <td>Single / limited HTTP(S) streams</td>
+            <td class="good">4–16 Parallel Chunked Streams</td>
+          </tr>
+          <tr>
+            <td>Many Small Files</td>
+            <td>Per-file HTTP request overhead</td>
+            <td class="good">Continuous Binary Stream Batching</td>
+          </tr>
+          <tr>
+            <td>Compression</td>
+            <td>None</td>
+            <td class="good">Adaptive Zstd (auto-skips media/archives)</td>
+          </tr>
+          <tr>
+            <td>Resume &amp; Deduplication</td>
+            <td>Basic retry</td>
+            <td class="good">Chunk-level Resume + BLAKE3 Hash Skip</td>
+          </tr>
+          <tr>
+            <td>Web Share</td>
+            <td>Download-only link</td>
+            <td class="good">Two-Way Browser Upload &amp; Download + QR</td>
+          </tr>
+          <tr>
+            <td>Extra Collaboration</td>
+            <td>Text sharing</td>
+            <td class="good">Live Clipboard Sync + Remote Shared Folder</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="quickstart">
+      <h2>Quick Start (Rust Core &amp; CLI)</h2>
+      <pre><code># Run unit &amp; integration tests
+cargo test --workspace
+
+# Start a receiver node (with optional shared folder)
+cargo run -p bls-cli -- listen --dir ./downloads --share-dir ./shared --port 53318
+
+# Send a file or folder using 8 parallel streams + adaptive Zstd
+cargo run -p bls-cli -- send 192.168.1.50:53318 ./my_folder --streams 8
+
+# Host Two-Way Web Share (browser upload &amp; download + terminal QR)
+cargo run -p bls-cli -- web-share --dir ./shared --receive-dir ./downloads --port 8080</code></pre>
+    </section>
+  </main>
+
+  <footer class="container">
+    <span>BetterLocalSend • Open-Source under the MIT License</span>
+    <span><a href="https://github.com/m4tinbeigi-official/BetterLocalSend">github.com/m4tinbeigi-official/BetterLocalSend</a></span>
+  </footer>
+
+  <script>
+    fetch('https://api.github.com/repos/m4tinbeigi-official/BetterLocalSend/releases/latest')
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        if (data && data.tag_name) {
+          document.getElementById('version-badge').textContent = data.tag_name;
+          const btn = document.getElementById('latest-release-btn');
+          btn.textContent = `Download ${data.tag_name}`;
+          if (data.html_url) btn.href = data.html_url;
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>

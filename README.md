@@ -2,6 +2,8 @@
 
 Ultra-fast, open-source, cross-platform local file transfer & sync engine built with **Rust** (`bls-core`) and **Flutter** (`app/`), targeting **Android, iOS, Windows, and macOS**.
 
+🌐 **Project Page:** [m4tinbeigi-official.github.io/BetterLocalSend](https://m4tinbeigi-official.github.io/BetterLocalSend/)
+
 ## Why BetterLocalSend?
 
 | Feature | LocalSend | BetterLocalSend |
