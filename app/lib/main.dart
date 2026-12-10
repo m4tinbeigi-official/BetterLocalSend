@@ -188,7 +188,7 @@ class _HomeShellState extends State<HomeShell> {
   final _sendPinCtrl = TextEditingController();
   final _pathCtrl = TextEditingController();
   final _clipCtrl = TextEditingController();
-  double _streams = 12;
+  double _streams = 16;
   int _chunkMb = 4;
   bool _queueRunning = false;
   bool _scanningLan = false;

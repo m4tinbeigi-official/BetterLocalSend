@@ -156,6 +156,7 @@ pub struct BlsServer {
     config: RwLock<ServerConfig>,
     sessions: Arc<RwLock<HashMap<String, HashMap<String, FileManifest>>>>,
     file_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    part_states: Arc<Mutex<HashMap<String, PartState>>>,
     latest_clipboard: Arc<RwLock<Option<ClipboardPayload>>>,
     pending_approvals: Arc<Mutex<HashMap<String, (PendingSessionInfo, oneshot::Sender<bool>)>>>,
 }
@@ -166,6 +167,7 @@ impl BlsServer {
             config: RwLock::new(config),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             file_locks: Arc::new(Mutex::new(HashMap::new())),
+            part_states: Arc::new(Mutex::new(HashMap::new())),
             latest_clipboard: Arc::new(RwLock::new(None)),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -370,17 +372,39 @@ impl BlsServer {
 
             let mut completed_chunks = Vec::new();
             if !already_complete {
+                let part_path = part_path_for(&final_path);
                 let state_path = state_path_for(&final_path);
+                let mut loaded_set = HashSet::new();
                 if state_path.exists() {
                     if let Ok(bytes) = fs::read(&state_path).await {
                         if let Ok(state) = serde_json::from_slice::<PartState>(&bytes) {
                             if state.blake3_hash == f.blake3_hash && state.total_chunks == f.total_chunks {
-                                completed_chunks = state.completed_chunks.into_iter().collect();
+                                loaded_set = state.completed_chunks;
+                                completed_chunks = loaded_set.iter().copied().collect();
                                 completed_chunks.sort_unstable();
                             }
                         }
                     }
                 }
+                // Pre-allocate .bls-part once per file instead of checking metadata on every chunk.
+                let part_file = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .read(true)
+                    .open(&part_path)
+                    .await?;
+                if part_file.metadata().await?.len() != f.size {
+                    part_file.set_len(f.size).await?;
+                }
+                self.part_states.lock().await.insert(
+                    f.file_id.clone(),
+                    PartState {
+                        file_id: f.file_id.clone(),
+                        blake3_hash: f.blake3_hash.clone(),
+                        total_chunks: f.total_chunks,
+                        completed_chunks: loaded_set,
+                    },
+                );
             }
 
             file_statuses.push(FileResumeStatus {
@@ -411,10 +435,10 @@ impl BlsServer {
                 .ok_or_else(|| TransferError::Remote("unknown session or file_id".into()))?
         };
 
-        let raw_data = if header.compressed {
-            decompress_exact(wire_buf, header.raw_len as usize)?
+        let raw_data: std::borrow::Cow<'_, [u8]> = if header.compressed {
+            std::borrow::Cow::Owned(decompress_exact(wire_buf, header.raw_len as usize)?)
         } else {
-            wire_buf.to_vec()
+            std::borrow::Cow::Borrowed(wire_buf)
         };
 
         let actual_hash = blake3::hash(&raw_data).to_hex().to_string();
@@ -432,54 +456,53 @@ impl BlsServer {
         let part_path = part_path_for(&final_path);
         let state_path = state_path_for(&final_path);
 
-        let lock = self.get_file_lock(&manifest.file_id).await;
-        let _guard = lock.lock().await;
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .read(true)
-            .open(&part_path)
-            .await?;
-
-        if file.metadata().await?.len() != manifest.size {
-            file.set_len(manifest.size).await?;
+        // Parallel positional write to disjoint chunk offsets without serializing all streams.
+        let offset = header.chunk_index * manifest.chunk_size as u64;
+        if !raw_data.is_empty() {
+            let data_owned = raw_data.into_owned();
+            let p_clone = part_path.clone();
+            tokio::task::spawn_blocking(move || write_chunk_at(&p_clone, offset, &data_owned))
+                .await
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))??;
         }
 
-        let offset = header.chunk_index * manifest.chunk_size as u64;
-        file.seek(std::io::SeekFrom::Start(offset)).await?;
-        file.write_all(&raw_data).await?;
-        file.flush().await?;
-
-        let mut state = if state_path.exists() {
-            let b = fs::read(&state_path).await?;
-            serde_json::from_slice::<PartState>(&b).unwrap_or(PartState {
+        let (is_done, snapshot_to_flush) = {
+            let mut states = self.part_states.lock().await;
+            let state = states.entry(manifest.file_id.clone()).or_insert_with(|| PartState {
                 file_id: manifest.file_id.clone(),
                 blake3_hash: manifest.blake3_hash.clone(),
                 total_chunks: manifest.total_chunks,
                 completed_chunks: HashSet::new(),
-            })
-        } else {
-            PartState {
-                file_id: manifest.file_id.clone(),
-                blake3_hash: manifest.blake3_hash.clone(),
-                total_chunks: manifest.total_chunks,
-                completed_chunks: HashSet::new(),
-            }
+            });
+            state.completed_chunks.insert(header.chunk_index);
+            let done_cnt = state.completed_chunks.len() as u64;
+            let is_done = done_cnt == manifest.total_chunks;
+            let should_flush = is_done || done_cnt % 8 == 0;
+            let snap = if should_flush && !is_done {
+                Some(state.clone())
+            } else {
+                None
+            };
+            (is_done, snap)
         };
 
-        state.completed_chunks.insert(header.chunk_index);
-        let state_json = serde_json::to_vec(&state)?;
-        fs::write(&state_path, &state_json).await?;
+        if let Some(state_snap) = snapshot_to_flush {
+            let state_json = serde_json::to_vec(&state_snap)?;
+            let _ = fs::write(&state_path, &state_json).await;
+        }
 
-        if state.completed_chunks.len() as u64 == manifest.total_chunks {
-            drop(file);
-            let full_hash = hash_file_blake3(&part_path).await?;
-            if full_hash != manifest.blake3_hash {
-                return Err(TransferError::IntegrityMismatch(manifest.relative_path.clone()));
+        if is_done {
+            let lock = self.get_file_lock(&manifest.file_id).await;
+            let _guard = lock.lock().await;
+            if part_path.exists() {
+                let full_hash = hash_file_blake3(&part_path).await?;
+                if full_hash != manifest.blake3_hash {
+                    return Err(TransferError::IntegrityMismatch(manifest.relative_path.clone()));
+                }
+                fs::rename(&part_path, &final_path).await?;
+                let _ = fs::remove_file(&state_path).await;
+                self.part_states.lock().await.remove(&manifest.file_id);
             }
-            fs::rename(&part_path, &final_path).await?;
-            let _ = fs::remove_file(&state_path).await;
         }
 
         Ok(())
@@ -595,7 +618,7 @@ impl Default for BlsClient {
     fn default() -> Self {
         Self {
             sender_alias: "BetterLocalSend".into(),
-            streams: 12,
+            streams: 16,
             chunk_size: DEFAULT_CHUNK_SIZE,
             use_compression: true,
             pin: None,
@@ -959,65 +982,82 @@ impl BlsClient {
                         if let Some(ctrl) = &ctrl_clone {
                             ctrl.check()?;
                         }
-                        let job = {
+                        const PIPELINE_DEPTH: usize = 4;
+                        let mut batch = Vec::with_capacity(PIPELINE_DEPTH);
+                        {
                             let mut guard = q.lock().await;
-                            guard.pop_front()
-                        };
-                        let Some(job) = job else {
-                            break;
-                        };
-
-                        let mut raw_buf = vec![0u8; job.len];
-                        if job.len > 0 {
-                            let reopen = cached_file
-                                .as_ref()
-                                .map(|(id, _)| id != &job.file_id)
-                                .unwrap_or(true);
-                            if reopen {
-                                let f = File::open(&job.path).await?;
-                                cached_file = Some((job.file_id.clone(), f));
-                            }
-                            let (_, f) = cached_file.as_mut().expect("cached file");
-                            f.seek(std::io::SeekFrom::Start(job.offset)).await?;
-                            f.read_exact(&mut raw_buf).await?;
-                        }
-                        let chunk_hash = blake3::hash(&raw_buf).to_hex().to_string();
-                        let raw_len = raw_buf.len() as u64;
-                        let (wire_buf, compressed) = if job.try_compress {
-                            compress_adaptive(&raw_buf)
-                        } else {
-                            (raw_buf, false)
-                        };
-
-                        b_raw.fetch_add(raw_len, Ordering::Relaxed);
-                        b_wire.fetch_add(wire_buf.len() as u64, Ordering::Relaxed);
-
-                        let hdr = ChunkHeader {
-                            session_id: sid.clone(),
-                            file_id: job.file_id,
-                            chunk_index: job.chunk_index,
-                            raw_len: raw_len as u32,
-                            wire_len: wire_buf.len() as u32,
-                            compressed,
-                            blake3_hash: chunk_hash,
-                        };
-                        write_control_frame(&mut writer, &ControlRequest::PushChunk(hdr)).await?;
-                        writer.write_all(&wire_buf).await?;
-                        writer.flush().await?;
-
-                        match read_control_frame::<_, ControlResponse>(&mut reader).await? {
-                            ControlResponse::ChunkAck { ok: true, .. } => {
-                                if let Some(ctrl) = &ctrl_clone {
-                                    ctrl.add_sent_bytes(raw_len);
+                            for _ in 0..PIPELINE_DEPTH {
+                                if let Some(job) = guard.pop_front() {
+                                    batch.push(job);
+                                } else {
+                                    break;
                                 }
                             }
-                            ControlResponse::ChunkAck { error, .. } => {
-                                return Err(TransferError::Remote(
-                                    error.unwrap_or_else(|| "chunk rejected".into()),
-                                ));
+                        }
+                        if batch.is_empty() {
+                            break;
+                        }
+
+                        let mut sent_lens = Vec::with_capacity(batch.len());
+                        for job in batch {
+                            if let Some(ctrl) = &ctrl_clone {
+                                ctrl.check()?;
                             }
-                            ControlResponse::Error(e) => return Err(TransferError::Remote(e)),
-                            _ => return Err(TransferError::Remote("unexpected chunk ack".into())),
+                            let mut raw_buf = vec![0u8; job.len];
+                            if job.len > 0 {
+                                let reopen = cached_file
+                                    .as_ref()
+                                    .map(|(id, _)| id != &job.file_id)
+                                    .unwrap_or(true);
+                                if reopen {
+                                    let f = File::open(&job.path).await?;
+                                    cached_file = Some((job.file_id.clone(), f));
+                                }
+                                let (_, f) = cached_file.as_mut().expect("cached file");
+                                f.seek(std::io::SeekFrom::Start(job.offset)).await?;
+                                f.read_exact(&mut raw_buf).await?;
+                            }
+                            let chunk_hash = blake3::hash(&raw_buf).to_hex().to_string();
+                            let raw_len = raw_buf.len() as u64;
+                            let (wire_buf, compressed) = if job.try_compress {
+                                compress_adaptive(&raw_buf)
+                            } else {
+                                (raw_buf, false)
+                            };
+
+                            b_raw.fetch_add(raw_len, Ordering::Relaxed);
+                            b_wire.fetch_add(wire_buf.len() as u64, Ordering::Relaxed);
+
+                            let hdr = ChunkHeader {
+                                session_id: sid.clone(),
+                                file_id: job.file_id,
+                                chunk_index: job.chunk_index,
+                                raw_len: raw_len as u32,
+                                wire_len: wire_buf.len() as u32,
+                                compressed,
+                                blake3_hash: chunk_hash,
+                            };
+                            write_control_frame_buffered(&mut writer, &ControlRequest::PushChunk(hdr)).await?;
+                            writer.write_all(&wire_buf).await?;
+                            sent_lens.push(raw_len);
+                        }
+                        writer.flush().await?;
+
+                        for raw_len in sent_lens {
+                            match read_control_frame::<_, ControlResponse>(&mut reader).await? {
+                                ControlResponse::ChunkAck { ok: true, .. } => {
+                                    if let Some(ctrl) = &ctrl_clone {
+                                        ctrl.add_sent_bytes(raw_len);
+                                    }
+                                }
+                                ControlResponse::ChunkAck { error, .. } => {
+                                    return Err(TransferError::Remote(
+                                        error.unwrap_or_else(|| "chunk rejected".into()),
+                                    ));
+                                }
+                                ControlResponse::Error(e) => return Err(TransferError::Remote(e)),
+                                _ => return Err(TransferError::Remote("unexpected chunk ack".into())),
+                            }
                         }
                     }
                     Ok::<(), TransferError>(())
@@ -1045,7 +1085,7 @@ impl BlsClient {
     }
 }
 
-async fn write_control_frame<W: AsyncWriteExt + Unpin, T: Serialize>(
+async fn write_control_frame_buffered<W: AsyncWriteExt + Unpin, T: Serialize>(
     writer: &mut W,
     msg: &T,
 ) -> Result<()> {
@@ -1053,7 +1093,47 @@ async fn write_control_frame<W: AsyncWriteExt + Unpin, T: Serialize>(
     writer.write_all(WIRE_MAGIC).await?;
     writer.write_u32(payload.len() as u32).await?;
     writer.write_all(&payload).await?;
+    Ok(())
+}
+
+async fn write_control_frame<W: AsyncWriteExt + Unpin, T: Serialize>(
+    writer: &mut W,
+    msg: &T,
+) -> Result<()> {
+    write_control_frame_buffered(writer, msg).await?;
     writer.flush().await?;
+    Ok(())
+}
+
+fn write_chunk_at(path: &Path, offset: u64, data: &[u8]) -> std::io::Result<()> {
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(data, offset)?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut written = 0usize;
+        while written < data.len() {
+            let n = file.seek_write(&data[written..], offset + written as u64)?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write chunk",
+                ));
+            }
+            written += n;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        use std::io::{Seek, Write};
+        let mut f = file;
+        f.seek(std::io::SeekFrom::Start(offset))?;
+        f.write_all(data)?;
+    }
     Ok(())
 }
 

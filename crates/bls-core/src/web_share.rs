@@ -76,6 +76,7 @@ pub async fn serve_web_share(bind_addr: SocketAddr, config: WebShareConfig) -> s
 
     loop {
         let (stream, peer_addr) = listener.accept().await?;
+        let _ = stream.set_nodelay(true);
         let cfg = Arc::clone(&config);
         tokio::spawn(async move {
             let _ = handle_http(stream, peer_addr, cfg).await;
@@ -302,14 +303,23 @@ async fn handle_http(
             }
 
             if let Some(full) = target_file {
-                let data = fs::read(&full).await?;
+                let mut file = fs::File::open(&full).await?;
+                let file_len = file.metadata().await?.len();
                 let hdr = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     raw_name.replace('"', ""),
-                    data.len()
+                    file_len
                 );
                 tx.write_all(hdr.as_bytes()).await?;
-                tx.write_all(&data).await?;
+                let mut buf = vec![0u8; 256 * 1024];
+                loop {
+                    let n = file.read(&mut buf).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    tx.write_all(&buf[..n]).await?;
+                }
+                tx.flush().await?;
                 return Ok(());
             }
             tx.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found").await?;
@@ -320,13 +330,36 @@ async fn handle_http(
                 .nth(1)
                 .map(url_decode)
                 .unwrap_or_else(|| "upload.bin".to_string());
-            let mut buf = vec![0u8; content_length];
-            reader.read_exact(&mut buf).await?;
             if let Some(safe) = sanitize_relative_path(&raw_name) {
                 let dest = cfg.receive_dir.join(safe);
-                fs::write(&dest, &buf).await?;
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent).await?;
+                }
+                let mut out_file = fs::File::create(&dest).await?;
+                let mut remaining = content_length;
+                let mut buf = vec![0u8; 256 * 1024];
+                while remaining > 0 {
+                    let to_read = remaining.min(buf.len());
+                    let n = reader.read(&mut buf[..to_read]).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    out_file.write_all(&buf[..n]).await?;
+                    remaining -= n;
+                }
+                out_file.flush().await?;
                 tx.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK").await?;
             } else {
+                let mut remaining = content_length;
+                let mut buf = vec![0u8; 64 * 1024];
+                while remaining > 0 {
+                    let to_read = remaining.min(buf.len());
+                    let n = reader.read(&mut buf[..to_read]).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    remaining -= n;
+                }
                 tx.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\n\r\nUnsafe Path").await?;
             }
         }
