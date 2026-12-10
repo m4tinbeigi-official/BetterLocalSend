@@ -2107,14 +2107,20 @@ class _HomeShellState extends State<HomeShell> {
                     if (_peers.isNotEmpty)
                       TextButton.icon(
                         onPressed: () {
-                          for (final p in _peers) {
+                          final ready = _peers
+                              .where((p) => p['receiving'] == true)
+                              .toList();
+                          final list = ready.isNotEmpty ? ready : _peers;
+                          for (final p in list) {
                             final port = p['port'] ?? 53318;
                             _addRecipient(
                                 '${p['alias'] ?? 'Peer'}', '${p['ip']}:$port');
                           }
                         },
                         icon: const Icon(Icons.group_add_rounded, size: 18),
-                        label: const Text('Add All LAN'),
+                        label: Text(_peers.any((p) => p['receiving'] == true)
+                            ? 'Add All Ready'
+                            : 'Add All LAN'),
                       ),
                     if (_recipients.isNotEmpty)
                       FilledButton.icon(
