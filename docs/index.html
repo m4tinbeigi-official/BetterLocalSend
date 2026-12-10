@@ -872,51 +872,144 @@
     </section>
 
     <section class="comparison" id="comparison">
-      <h2>How it compares to LocalSend</h2>
+      <h2>How BetterLocalSend compares to alternatives</h2>
+      <p style="color: var(--muted); max-width: 68ch; margin: 0;">
+        Full feature-by-feature comparison against LocalSend, SHAREit, Zapya, Snapdrop / PairDrop, AirDrop / Quick Share, and KDE Connect.
+      </p>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Area</th>
-              <th>LocalSend</th>
+              <th>Capability</th>
               <th>BetterLocalSend</th>
+              <th>LocalSend</th>
+              <th>SHAREit</th>
+              <th>Zapya</th>
+              <th>Snapdrop / PairDrop</th>
+              <th>AirDrop / Quick Share</th>
+              <th>KDE Connect</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>Large file transport</td>
-              <td>HTTP(S) upload requests</td>
-              <td>4 to 16 parallel chunked TCP streams</td>
+              <td>Open Source &amp; Ad-Free</td>
+              <td>Yes (MIT, zero ads)</td>
+              <td>Yes (MIT, zero ads)</td>
+              <td>No (closed, heavy ads)</td>
+              <td>No (closed, ads)</td>
+              <td>Yes (open source)</td>
+              <td>No (OS-proprietary)</td>
+              <td>Yes (GPL)</td>
             </tr>
             <tr>
-              <td>Folders with many small files</td>
-              <td>Per-file HTTP handshake overhead</td>
-              <td>Single continuous binary stream for files &le; 256 KiB</td>
+              <td>Cross-OS Support</td>
+              <td>Android, iOS, macOS, Linux, Windows</td>
+              <td>Android, iOS, macOS, Linux, Windows</td>
+              <td>Android, iOS, Windows, Mac</td>
+              <td>Android, iOS, Windows, Mac</td>
+              <td>Any browser</td>
+              <td>Apple-only / Android+Win</td>
+              <td>Linux, Android, Win, macOS</td>
             </tr>
             <tr>
-              <td>Compression</td>
-              <td>None</td>
-              <td>Adaptive Zstd (skips media and archives)</td>
+              <td>Large File Transport</td>
+              <td>4–32 parallel TCP chunk streams (4/8/16 MiB)</td>
+              <td>Single/limited HTTP(S) streams</td>
+              <td>Single TCP / Wi-Fi Direct</td>
+              <td>Wi-Fi Direct / Hotspot</td>
+              <td>WebRTC single channel</td>
+              <td>AWDL / Wi-Fi Direct</td>
+              <td>Single TLS/TCP socket</td>
             </tr>
             <tr>
-              <td>Resume and deduplication</td>
+              <td>Many Small Files</td>
+              <td>Continuous binary stream batching (&le;256 KiB)</td>
+              <td>Per-file HTTP handshake</td>
+              <td>Per-file transfer</td>
+              <td>Per-file transfer</td>
+              <td>Per-file WebRTC</td>
+              <td>Bundled / sequential</td>
+              <td>Per-file payload</td>
+            </tr>
+            <tr>
+              <td>Hybrid Multi-Link</td>
+              <td>Yes (Wi-Fi + Ethernet + USB/Hotspot)</td>
+              <td>No (single IP)</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td>Chunk Resume &amp; Deduplication</td>
+              <td>BLAKE3 chunk resume (.bls-part) + hash skip</td>
               <td>Full-file retry</td>
-              <td>Chunk-level resume + BLAKE3 existing-file skip</td>
+              <td>Basic retry</td>
+              <td>Basic retry</td>
+              <td>No (restarts on drop)</td>
+              <td>No</td>
+              <td>No</td>
             </tr>
             <tr>
-              <td>Browser &amp; QR sharing</td>
+              <td>Adaptive Compression</td>
+              <td>Zstd Level 1 (skips media/APKs/zips)</td>
+              <td>None</td>
+              <td>None</td>
+              <td>None</td>
+              <td>None</td>
+              <td>None</td>
+              <td>None</td>
+            </tr>
+            <tr>
+              <td>Dynamic Queue (Pause / Batch Cancel)</td>
+              <td>Add mid-transfer + single/batch Pause &amp; Cancel</td>
+              <td>Static queue</td>
+              <td>Basic queue</td>
+              <td>Basic queue</td>
+              <td>No</td>
+              <td>Cancel all only</td>
+              <td>No queue control</td>
+            </tr>
+            <tr>
+              <td>Multi-Recipient Broadcast &amp; Priority</td>
+              <td>Simultaneous or Priority Order ("Send First")</td>
+              <td>1-to-1 only</td>
+              <td>Group share (no priority)</td>
+              <td>Group share (no priority)</td>
+              <td>1-to-1</td>
+              <td>1-to-1</td>
+              <td>1-to-1</td>
+            </tr>
+            <tr>
+              <td>QR Share + Approval Gate</td>
+              <td>Two-way Web Share + QR with Approve/Decline</td>
               <td>Download-only link</td>
-              <td>Two-way browser share + Instant QR with mandatory sender approval</td>
+              <td>QR join (no web upload)</td>
+              <td>QR join (app required)</td>
+              <td>Room link (no approval gate)</td>
+              <td>No browser QR</td>
+              <td>No</td>
             </tr>
             <tr>
-              <td>Bulk Queue &amp; Broadcast</td>
-              <td>Static queue, 1-to-1 only</td>
-              <td>Dynamic queue (single/batch Pause &amp; Cancel) + Multi-recipient Simultaneous / Priority broadcast</td>
+              <td>Discovery Reliability</td>
+              <td>3-Layer (Multicast + Broadcast + /24 TCP Scan) + VPN alert</td>
+              <td>Multicast only (often blocked)</td>
+              <td>Hotspot / Wi-Fi Direct</td>
+              <td>Hotspot / QR</td>
+              <td>Public signaling server</td>
+              <td>BLE + AWDL / Nearby</td>
+              <td>UDP broadcast</td>
             </tr>
             <tr>
-              <td>Extra capabilities</td>
-              <td>Text clipping</td>
-              <td>Hybrid Multi-Link, 3-layer LAN scan, PIN lock, Custom Profile &amp; Photo, Clipboard sync</td>
+              <td>Mobile Apps (.apk/.ipa) &amp; Extras</td>
+              <td>Full support + PIN + Profile/Photo + Clipboard</td>
+              <td>Files + text clip</td>
+              <td>APK share (ad-heavy)</td>
+              <td>APK share (ad-heavy)</td>
+              <td>Files + text</td>
+              <td>Files + links</td>
+              <td>Clipboard + notifications</td>
             </tr>
           </tbody>
         </table>

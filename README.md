@@ -16,20 +16,22 @@
 
 ---
 
-## Why BetterLocalSend? (Solving LocalSend's Real Pain Points)
+## How BetterLocalSend Compares to Alternatives
 
-| Feature | LocalSend | BetterLocalSend |
-| :--- | :--- | :--- |
-| **Large File Transport** | Single/limited HTTP(S) streams | **Parallel Multi-Stream Chunking** (4–32 concurrent TCP channels, 4/8/16 MiB chunks, cached file handles) |
-| **Many Small Files** | Per-file HTTP handshake overhead | **Continuous Binary Stream Batching** (zero per-file round-trip for files &le; 256 KiB) |
-| **Hybrid Multi-Link** | Single IP route | **Multi-Path Link Aggregation** (simultaneously splits chunks across Wi-Fi + Ethernet + USB/Hotspot IPs) |
-| **Compression** | None | **Adaptive Zstd (Level 1)** — compresses text/code/logs on the fly, skips `.mp4`/`.zip`/`.jpg`/`.apk`/`.ipa`/`.aab` |
-| **Integrity & Resume** | Full-file retry on drop | **BLAKE3 Chunk Hashing + Pause/Resume** (`.bls-part` & `.bls-state.json` state) |
-| **Dynamic Bulk Queue** | Static queue, freezes on 0-byte | **Add files mid-transfer, per-file & batch Pause / Resume / Cancel**, live `%` + `MB/s` |
-| **Multi-Recipient Broadcast** | One-to-one | **Simultaneous or Priority-Ordered Group Send** with per-recipient live progress & *"Send First"* |
-| **Discovery Reliability** | Fails behind VPNs / strict routers | **3-Layer Discovery** (UDP Multicast + Global/Subnet Broadcast + Parallel `/24` TCP Scan) + VPN alert |
-| **Browser & QR Share** | Download-only link | **Two-Way Web Share + Instant QR with Mandatory Sender Approval** (`Approve / Decline` per visitor) |
-| **Cross-OS Compatibility** | Path/permission quirks | **Safe Cross-OS Path Sanitization** (`\` &rarr; `/`, Windows illegal char escaping) + Android/iOS/macOS/Linux/Windows builds |
+| Capability | BetterLocalSend | LocalSend | SHAREit | Zapya | Snapdrop / PairDrop | AirDrop / Quick Share | KDE Connect |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Open Source & Ad-Free** | **Yes (MIT, zero ads)** | Yes (MIT) | No (heavy ads) | No (ads) | Yes | No (proprietary) | Yes (GPL) |
+| **Cross-OS Support** | **Android, iOS, macOS, Linux, Windows** | All 5 OSes | Android, iOS, Win, Mac | Android, iOS, Win, Mac | Any browser | Apple-only / Android+Win | Linux, Android, Win, Mac |
+| **Large File Transport** | **4–32 parallel TCP chunk streams** | HTTP(S) streams | Single TCP / Wi-Fi Direct | Wi-Fi Direct / Hotspot | WebRTC single channel | AWDL / Wi-Fi Direct | Single TLS/TCP socket |
+| **Many Small Files** | **Continuous binary stream batching (&le;256 KiB)** | Per-file HTTP handshake | Per-file | Per-file | Per-file WebRTC | Sequential/bundled | Per-file |
+| **Hybrid Multi-Link** | **Yes (Wi-Fi + Ethernet + USB/Hotspot)** | No | No | No | No | No | No |
+| **Chunk Resume & Dedup** | **BLAKE3 chunk resume (`.bls-part`) + hash skip** | Full-file retry | Basic retry | Basic retry | No | No | No |
+| **Adaptive Compression** | **Zstd Level 1 (skips media/APKs/zips)** | None | None | None | None | None | None |
+| **Dynamic Queue** | **Add mid-transfer + single/batch Pause & Cancel** | Static queue | Basic | Basic | No | Cancel all only | No queue control |
+| **Multi-Recipient Broadcast** | **Simultaneous or Priority (*Send First*)** | 1-to-1 only | Group (no priority) | Group (no priority) | 1-to-1 | 1-to-1 | 1-to-1 |
+| **QR Share + Approval Gate** | **Two-way Web Share + QR with Approve/Decline** | Download-only link | App/QR join | App required | Room link (no gate) | No browser QR | No |
+| **Discovery Reliability** | **3-Layer (Multicast + Broadcast + `/24` TCP Scan)** | Multicast only | Hotspot | Hotspot | Public signaling | BLE + AWDL | UDP broadcast |
+| **Extras** | **APK/IPA + PIN + Profile/Photo + Clipboard** | Text clip | APK share | APK share | Text clip | Links | Clipboard + notifications |
 
 ---
 
