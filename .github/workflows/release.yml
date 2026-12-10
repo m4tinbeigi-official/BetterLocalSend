@@ -69,6 +69,57 @@ jobs:
               s = s.replace("<application", perms + "\n    <application", 1)
           open(p, "w").write(s)
           PY
+          for d in android/app/src/main/res/mipmap-*; do
+            [ -d "$d" ] && cp assets/icon.png "$d/ic_launcher.png"
+          done
+          MAIN_KT=$(find android/app/src/main/kotlin -name "MainActivity.kt" | head -n 1)
+          if [ -n "$MAIN_KT" ]; then
+            PKG_LINE=$(head -n 1 "$MAIN_KT")
+            cat > "$MAIN_KT" <<EOF
+          $PKG_LINE
+
+          import android.Manifest
+          import android.os.Build
+          import android.view.WindowManager
+          import androidx.core.app.ActivityCompat
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "better_localsend/platform")
+                      .setMethodCallHandler { call, result ->
+                          when (call.method) {
+                              "requestPermissions" -> {
+                                  val perms = mutableListOf(Manifest.permission.CAMERA)
+                                  if (Build.VERSION.SDK_INT >= 33) {
+                                      perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+                                      perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+                                      perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+                                  } else {
+                                      perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                      perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                  }
+                                  ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
+                                  result.success(true)
+                              }
+                              "setKeepAwake" -> {
+                                  val on = call.arguments as? Boolean ?: false
+                                  runOnUiThread {
+                                      if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                      else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                  }
+                                  result.success(true)
+                              }
+                              else -> result.notImplemented()
+                          }
+                      }
+              }
+          }
+          EOF
+          fi
       - name: Build Rust FFI for Android ABIs
         run: |
           cargo ndk \
@@ -214,6 +265,37 @@ jobs:
           with open(p, "wb") as f:
               plistlib.dump(pl, f)
           PY
+          cat > ios/Runner/AppDelegate.swift <<'EOF'
+          import Flutter
+          import UIKit
+
+          @main
+          @objc class AppDelegate: FlutterAppDelegate {
+            override func application(
+              _ application: UIApplication,
+              didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+            ) -> Bool {
+              GeneratedPluginRegistrant.register(with: self)
+              if let controller = window?.rootViewController as? FlutterViewController {
+                let ch = FlutterMethodChannel(name: "better_localsend/platform", binaryMessenger: controller.binaryMessenger)
+                ch.setMethodCallHandler { call, result in
+                  if call.method == "setKeepAwake" {
+                    let on = (call.arguments as? Bool) ?? false
+                    DispatchQueue.main.async {
+                      UIApplication.shared.isIdleTimerDisabled = on
+                    }
+                    result(true)
+                  } else if call.method == "requestPermissions" {
+                    result(true)
+                  } else {
+                    result(FlutterMethodNotImplemented)
+                  }
+                }
+              }
+              return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+            }
+          }
+          EOF
           flutter pub get
           flutter build ios --release --no-codesign
       - name: Link Rust staticlib & package unsigned IPA
@@ -264,17 +346,18 @@ jobs:
           tar -czf BetterLocalSend-linux-x86_64.tar.gz -C "$BUNDLE" .
 
           DEB_DIR="deb-pkg"
-          mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/opt/betterlocalsend" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications"
+          mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/opt/betterlocalsend" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications" "$DEB_DIR/usr/share/icons/hicolor/512x512/apps"
           cp -r "$BUNDLE"/* "$DEB_DIR/opt/betterlocalsend/"
+          cp app/assets/icon.png "$DEB_DIR/usr/share/icons/hicolor/512x512/apps/betterlocalsend.png"
           ln -s /opt/betterlocalsend/better_localsend "$DEB_DIR/usr/bin/betterlocalsend"
           ln -s /opt/betterlocalsend/bls-cli "$DEB_DIR/usr/bin/bls-cli"
           cat > "$DEB_DIR/DEBIAN/control" <<'EOF'
           Package: betterlocalsend
-          Version: 0.2.0
+          Version: 0.2.1
           Section: net
           Priority: optional
           Architecture: amd64
-          Depends: libgtk-3-0, liblzma5
+          Depends: libgtk-3-0, liblzma5, zenity
           Maintainer: Rick Sanchez <https://github.com/m4tinbeigi-official>
           Description: Ultra-fast cross-platform local file transfer powered by Rust & Flutter
           EOF
@@ -283,6 +366,7 @@ jobs:
           Name=BetterLocalSend
           Comment=Ultra-fast local network file transfer
           Exec=/usr/bin/betterlocalsend
+          Icon=betterlocalsend
           Terminal=false
           Type=Application
           Categories=Network;FileTransfer;

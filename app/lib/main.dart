@@ -209,6 +209,8 @@ class _HomeShellState extends State<HomeShell> {
 
   // Optical QR Stream (Camera Chunked Transfer) state
   static const _qrCameraChannel = MethodChannel('better_localsend/qr_camera');
+  static const _platformChannel = MethodChannel('better_localsend/platform');
+  Process? _wakeProcess;
   final _qrSourceCtrl = TextEditingController();
   final _qrIngestCtrl = TextEditingController();
   int _qrFps = 10;
@@ -261,6 +263,40 @@ class _HomeShellState extends State<HomeShell> {
         _ingestQrFrame(call.arguments as String);
       }
     });
+    _requestMobilePermissions();
+    _applyKeepAwake(_keepAwake);
+  }
+
+  Future<void> _requestMobilePermissions() async {
+    if (!(Platform.isAndroid || Platform.isIOS)) return;
+    try {
+      await _platformChannel.invokeMethod('requestPermissions');
+    } catch (_) {}
+  }
+
+  Future<void> _applyKeepAwake(bool enabled) async {
+    _wakeProcess?.kill();
+    _wakeProcess = null;
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        await _platformChannel.invokeMethod('setKeepAwake', enabled);
+      } catch (_) {}
+      return;
+    }
+    if (!enabled) return;
+    try {
+      if (Platform.isMacOS) {
+        _wakeProcess = await Process.start('caffeinate', ['-i', '-w', '$pid']);
+      } else if (Platform.isLinux) {
+        _wakeProcess = await Process.start('systemd-inhibit', [
+          '--what=idle',
+          '--who=BetterLocalSend',
+          '--why=Active file transfer',
+          'sleep',
+          'infinity',
+        ]);
+      }
+    } catch (_) {}
   }
 
   String get _currentAlias {
@@ -342,18 +378,39 @@ class _HomeShellState extends State<HomeShell> {
             .toList();
       }
       if (Platform.isLinux) {
-        final args = <String>['--file-selection'];
-        if (directoriesOnly) args.add('--directory');
-        if (multiple && !directoriesOnly) args.addAll(['--multiple', '--separator=\n']);
-        if (imagesOnly) args.add('--file-filter=Images | *.png *.jpg *.jpeg *.webp');
-        final res = await Process.run('zenity', args);
-        if (res.exitCode != 0) return const [];
-        return res.stdout
-            .toString()
-            .split('\n')
-            .map((e) => e.trim())
-            .where((e) => e.isNotEmpty)
-            .toList();
+        try {
+          final args = <String>['--file-selection'];
+          if (directoriesOnly) args.add('--directory');
+          if (multiple && !directoriesOnly) {
+            args.addAll(['--multiple', '--separator=\n']);
+          }
+          if (imagesOnly) {
+            args.add('--file-filter=Images | *.png *.jpg *.jpeg *.webp');
+          }
+          final res = await Process.run('zenity', args);
+          if (res.exitCode != 0) return const [];
+          return res.stdout
+              .toString()
+              .split('\n')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        } catch (_) {
+          // Fallback to KDE kdialog if zenity is unavailable
+          final kArgs = <String>[
+            directoriesOnly ? '--getexistingdirectory' : '--getopenfilename',
+            Platform.environment['HOME'] ?? '.',
+          ];
+          if (multiple && !directoriesOnly) kArgs.add('--multiple');
+          final res = await Process.run('kdialog', kArgs);
+          if (res.exitCode != 0) return const [];
+          return res.stdout
+              .toString()
+              .split(RegExp(r'[\n\s]+'))
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
       }
       if (Platform.isWindows) {
         final ps = directoriesOnly
@@ -654,6 +711,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    _wakeProcess?.kill();
     _healthTimer?.cancel();
     _incomingTimer?.cancel();
     _qrPlayTimer?.cancel();
@@ -1490,6 +1548,17 @@ class _HomeShellState extends State<HomeShell> {
       appBar: AppBar(
         title: Row(
           children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(7),
+              child: Image.asset(
+                'assets/icon.png',
+                width: 28,
+                height: 28,
+                errorBuilder: (_, __, ___) =>
+                    const Icon(Icons.bolt_rounded, size: 24),
+              ),
+            ),
+            const SizedBox(width: 10),
             const Text('BetterLocalSend',
                 style: TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(width: 10),
@@ -2407,9 +2476,12 @@ class _HomeShellState extends State<HomeShell> {
             ),
             SwitchListTile(
               title: const Text('Keep screen awake during transfers'),
-              subtitle: const Text('Prevents iOS/macOS socket drops on lock'),
+              subtitle: const Text('Prevents OS sleep & mobile socket drops'),
               value: _keepAwake,
-              onChanged: (v) => setState(() => _keepAwake = v),
+              onChanged: (v) {
+                setState(() => _keepAwake = v);
+                _applyKeepAwake(v);
+              },
             ),
             SwitchListTile(
               title: const Text('Adaptive Zstd compression'),
