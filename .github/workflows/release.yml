@@ -71,74 +71,106 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - name: Build Rust FFI & CLI
-        run: cargo build --release -p bls-ffi -p bls-cli
-      - name: Generate macOS runner & build app
+      - name: Build Rust FFI & CLI (Apple Silicon + Intel)
+        run: |
+          cargo build --release --target aarch64-apple-darwin -p bls-ffi -p bls-cli
+          cargo build --release --target x86_64-apple-darwin -p bls-ffi -p bls-cli
+      - name: Generate macOS runner & configure Flutter
         working-directory: app
         run: |
           flutter create --platforms=macos --project-name better_localsend .
           flutter pub get
-          flutter build macos --release
-      - name: Bundle dylib, CLI, and create .dmg
+          flutter build macos --config-only --release
+      - name: Build & package Apple Silicon (arm64) + Intel (x86_64)
         run: |
-          APP_DIR="app/build/macos/Build/Products/Release/better_localsend.app"
-          mkdir -p "$APP_DIR/Contents/Frameworks"
-          cp target/release/libbls_ffi.dylib "$APP_DIR/Contents/Frameworks/"
-          mkdir -p dist-macos
-          cp -R "$APP_DIR" dist-macos/BetterLocalSend.app
-          cp target/release/bls-cli dist-macos/
-          (cd dist-macos && zip -r ../BetterLocalSend-macos.zip .)
-          mkdir -p dmg-stage
-          cp -R "$APP_DIR" dmg-stage/BetterLocalSend.app
-          ln -s /Applications dmg-stage/Applications
-          hdiutil create -volname "BetterLocalSend" -srcfolder dmg-stage -ov -format UDZO BetterLocalSend-macos.dmg
+          for ARCH in arm64 x86_64; do
+            if [ "$ARCH" = "arm64" ]; then
+              RUST_TARGET="aarch64-apple-darwin"
+              LABEL="apple-silicon"
+            else
+              RUST_TARGET="x86_64-apple-darwin"
+              LABEL="intel"
+            fi
+            xcodebuild \
+              -workspace app/macos/Runner.xcworkspace \
+              -scheme Runner \
+              -configuration Release \
+              -derivedDataPath "build-$ARCH" \
+              ARCHS="$ARCH" \
+              ONLY_ACTIVE_ARCH=NO \
+              CODE_SIGNING_ALLOWED=NO
+            APP_DIR="build-$ARCH/Build/Products/Release/better_localsend.app"
+            mkdir -p "$APP_DIR/Contents/Frameworks"
+            cp "target/$RUST_TARGET/release/libbls_ffi.dylib" "$APP_DIR/Contents/Frameworks/"
+            mkdir -p "dist-$LABEL"
+            cp -R "$APP_DIR" "dist-$LABEL/BetterLocalSend.app"
+            cp "target/$RUST_TARGET/release/bls-cli" "dist-$LABEL/"
+            (cd "dist-$LABEL" && zip -r "../BetterLocalSend-macos-$LABEL.zip" .)
+            mkdir -p "dmg-$LABEL"
+            cp -R "$APP_DIR" "dmg-$LABEL/BetterLocalSend.app"
+            ln -s /Applications "dmg-$LABEL/Applications"
+            hdiutil create -volname "BetterLocalSend" -srcfolder "dmg-$LABEL" -ov -format UDZO "BetterLocalSend-macos-$LABEL.dmg"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: BetterLocalSend-macos
           path: |
-            BetterLocalSend-macos.dmg
-            BetterLocalSend-macos.zip
+            BetterLocalSend-macos-apple-silicon.dmg
+            BetterLocalSend-macos-apple-silicon.zip
+            BetterLocalSend-macos-intel.dmg
+            BetterLocalSend-macos-intel.zip
 
   build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - name: Build Rust FFI & CLI
-        run: cargo build --release -p bls-ffi -p bls-cli
-      - name: Generate Windows runner & build app
+      - name: Build Rust FFI & CLI (64-bit x64 + 32-bit x86)
+        run: |
+          cargo build --release --target x86_64-pc-windows-msvc -p bls-ffi -p bls-cli
+          cargo build --release --target i686-pc-windows-msvc -p bls-ffi -p bls-cli
+      - name: Generate Windows runner & build 64-bit GUI app
         working-directory: app
         shell: pwsh
         run: |
           flutter create --platforms=windows --project-name better_localsend .
           flutter pub get
           flutter build windows --release
-      - name: Bundle DLL, CLI, ZIP, and Windows .exe installer
+      - name: Package Windows 64-bit (.exe installer + .zip) & 32-bit (CLI + DLL .zip)
         shell: pwsh
         run: |
           $out = "app/build/windows/x64/runner/Release"
-          Copy-Item "target/release/bls_ffi.dll" "$out/"
-          Copy-Item "target/release/bls-cli.exe" "$out/"
+          Copy-Item "target/x86_64-pc-windows-msvc/release/bls_ffi.dll" "$out/"
+          Copy-Item "target/x86_64-pc-windows-msvc/release/bls-cli.exe" "$out/"
           Compress-Archive -Path "$out/*" -DestinationPath "BetterLocalSend-windows-x64.zip"
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
           & $iscc "packaging\windows\installer.iss"
+          New-Item -ItemType Directory -Force -Path "dist-win32" | Out-Null
+          Copy-Item "target/i686-pc-windows-msvc/release/bls_ffi.dll" "dist-win32/"
+          Copy-Item "target/i686-pc-windows-msvc/release/bls-cli.exe" "dist-win32/"
+          Compress-Archive -Path "dist-win32/*" -DestinationPath "BetterLocalSend-windows-x86-cli.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: BetterLocalSend-windows
           path: |
             BetterLocalSend-windows-x64-setup.exe
             BetterLocalSend-windows-x64.zip
+            BetterLocalSend-windows-x86-cli.zip
 
   release:
     needs: [rust-test, build-android, build-macos, build-windows]
@@ -154,7 +186,10 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/BetterLocalSend-android/BetterLocalSend-android.apk
-            artifacts/BetterLocalSend-macos/BetterLocalSend-macos.dmg
-            artifacts/BetterLocalSend-macos/BetterLocalSend-macos.zip
+            artifacts/BetterLocalSend-macos/BetterLocalSend-macos-apple-silicon.dmg
+            artifacts/BetterLocalSend-macos/BetterLocalSend-macos-apple-silicon.zip
+            artifacts/BetterLocalSend-macos/BetterLocalSend-macos-intel.dmg
+            artifacts/BetterLocalSend-macos/BetterLocalSend-macos-intel.zip
             artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x64-setup.exe
             artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x64.zip
+            artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x86-cli.zip
