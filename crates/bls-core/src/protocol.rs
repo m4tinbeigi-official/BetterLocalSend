@@ -85,6 +85,8 @@ pub struct ChunkHeader {
     pub wire_len: u32,
     pub compressed: bool,
     pub blake3_hash: String,
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

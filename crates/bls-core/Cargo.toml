@@ -9,6 +9,7 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
+chacha20poly1305.workspace = true
 zstd.workspace = true
 uuid.workspace = true
 thiserror.workspace = true

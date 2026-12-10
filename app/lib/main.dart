@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'bridge/bls_bridge.dart';
 
 void main() {
@@ -1548,13 +1549,56 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _startNativeQrCamera() async {
-    try {
-      await _qrCameraChannel.invokeMethod('startScanner');
-    } catch (_) {
+    if (!(Platform.isAndroid || Platform.isIOS || Platform.isMacOS)) {
       _showSnack(
-        'Native camera plugin not attached on this build; paste or scan frames below.',
+        'Live camera scanner is supported on Android, iOS, and macOS; paste or scan frames below.',
       );
+      return;
     }
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Live QR Stream Camera'),
+        content: SizedBox(
+          width: 340,
+          height: 360,
+          child: Column(
+            children: [
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: MobileScanner(
+                    onDetect: (capture) {
+                      for (final barcode in capture.barcodes) {
+                        final raw = barcode.rawValue;
+                        if (raw != null && raw.startsWith('BQ1|')) {
+                          _ingestQrFrame(raw);
+                          if (_qrIngestStatus?['completed'] == true && ctx.mounted) {
+                            Navigator.of(ctx).pop();
+                          }
+                        }
+                      }
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _qrIngestStatus == null
+                    ? 'Point camera at the animated QR stream...'
+                    : 'Received ${_qrIngestStatus?['received_chunks'] ?? 0} / ${_qrIngestStatus?['total_chunks'] ?? 0} chunks',
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override

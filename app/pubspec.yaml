@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   ffi: ^2.1.2
+  mobile_scanner: ^6.0.2
 
 dev_dependencies:
   flutter_test:

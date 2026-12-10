@@ -1,4 +1,6 @@
-use crate::compression::{compress_adaptive, decompress_exact, should_compress_path};
+use crate::compression::{
+    compress_adaptive, decrypt_chunk, decompress_exact, encrypt_chunk, should_compress_path,
+};
 use crate::protocol::{
     sanitize_relative_path, ChunkHeader, ClipboardPayload, ControlRequest, ControlResponse,
     FileManifest, FileResumeStatus, PeerInfo, RemoteFileEntry, SmallFileEntryHeader,
@@ -435,10 +437,17 @@ impl BlsServer {
                 .ok_or_else(|| TransferError::Remote("unknown session or file_id".into()))?
         };
 
-        let raw_data: std::borrow::Cow<'_, [u8]> = if header.compressed {
-            std::borrow::Cow::Owned(decompress_exact(wire_buf, header.raw_len as usize)?)
+        let decrypted_buf: Option<Vec<u8>> = if header.encrypted {
+            Some(decrypt_chunk(&header.session_id, header.chunk_index, wire_buf)?)
         } else {
-            std::borrow::Cow::Borrowed(wire_buf)
+            None
+        };
+        let payload_slice: &[u8] = decrypted_buf.as_deref().unwrap_or(wire_buf);
+
+        let raw_data: std::borrow::Cow<'_, [u8]> = if header.compressed {
+            std::borrow::Cow::Owned(decompress_exact(payload_slice, header.raw_len as usize)?)
+        } else {
+            std::borrow::Cow::Borrowed(payload_slice)
         };
 
         let actual_hash = blake3::hash(&raw_data).to_hex().to_string();
@@ -1024,6 +1033,7 @@ impl BlsClient {
                             } else {
                                 (raw_buf, false)
                             };
+                            let wire_buf = encrypt_chunk(&sid, job.chunk_index, &wire_buf)?;
 
                             b_raw.fetch_add(raw_len, Ordering::Relaxed);
                             b_wire.fetch_add(wire_buf.len() as u64, Ordering::Relaxed);
@@ -1036,6 +1046,7 @@ impl BlsClient {
                                 wire_len: wire_buf.len() as u32,
                                 compressed,
                                 blake3_hash: chunk_hash,
+                                encrypted: true,
                             };
                             write_control_frame_buffered(&mut writer, &ControlRequest::PushChunk(hdr)).await?;
                             writer.write_all(&wire_buf).await?;
