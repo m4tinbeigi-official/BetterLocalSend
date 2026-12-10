@@ -1,0 +1,136 @@
+name: Build & Release v0.1
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rust-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android runner
+        working-directory: app
+        run: flutter create --platforms=android --project-name better_localsend .
+      - name: Build Rust FFI for Android ABIs
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o app/android/app/src/main/jniLibs \
+            build --release -p bls-ffi
+      - name: Build Android APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../BetterLocalSend-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BetterLocalSend-android
+          path: BetterLocalSend-android.apk
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build Rust FFI & CLI
+        run: cargo build --release -p bls-ffi -p bls-cli
+      - name: Generate macOS runner & build app
+        working-directory: app
+        run: |
+          flutter create --platforms=macos --project-name better_localsend .
+          flutter pub get
+          flutter build macos --release
+      - name: Bundle dylib and CLI
+        run: |
+          APP_DIR="app/build/macos/Build/Products/Release/better_localsend.app"
+          mkdir -p "$APP_DIR/Contents/Frameworks"
+          cp target/release/libbls_ffi.dylib "$APP_DIR/Contents/Frameworks/"
+          mkdir -p dist-macos
+          cp -R "$APP_DIR" dist-macos/
+          cp target/release/bls-cli dist-macos/
+          cd dist-macos && zip -r ../BetterLocalSend-macos.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BetterLocalSend-macos
+          path: BetterLocalSend-macos.zip
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build Rust FFI & CLI
+        run: cargo build --release -p bls-ffi -p bls-cli
+      - name: Generate Windows runner & build app
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter create --platforms=windows --project-name better_localsend .
+          flutter pub get
+          flutter build windows --release
+      - name: Bundle DLL and CLI
+        shell: pwsh
+        run: |
+          $out = "app/build/windows/x64/runner/Release"
+          Copy-Item "target/release/bls_ffi.dll" "$out/"
+          Copy-Item "target/release/bls-cli.exe" "$out/"
+          Compress-Archive -Path "$out/*" -DestinationPath "BetterLocalSend-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BetterLocalSend-windows
+          path: BetterLocalSend-windows-x64.zip
+
+  release:
+    needs: [rust-test, build-android, build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/BetterLocalSend-android/BetterLocalSend-android.apk
+            artifacts/BetterLocalSend-macos/BetterLocalSend-macos.zip
+            artifacts/BetterLocalSend-windows/BetterLocalSend-windows-x64.zip
