@@ -310,6 +310,7 @@ jobs:
             BetterLocalSend-windows-x86-cli.exe
 
   build-ios:
+    if: false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -458,7 +459,7 @@ jobs:
             BetterLocalSend-linux-amd64.deb
 
   release:
-    needs: [rust-test, build-android, build-ios, build-macos, build-linux, build-windows]
+    needs: [rust-test, build-android, build-macos, build-linux, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -471,7 +472,6 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/BetterLocalSend-android/BetterLocalSend-android.apk
-            artifacts/BetterLocalSend-ios/BetterLocalSend-ios-unsigned.ipa
             artifacts/BetterLocalSend-macos/BetterLocalSend-macos-apple-silicon.dmg
             artifacts/BetterLocalSend-macos/BetterLocalSend-macos-intel.dmg
             artifacts/BetterLocalSend-linux/BetterLocalSend-linux-x86_64.tar.gz
