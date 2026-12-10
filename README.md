@@ -32,7 +32,7 @@
 | **QR Share + Approval Gate** | **Two-way 256 KiB streaming Web Share + QR with Approve/Decline** | Download-only link | App/QR join | App required | Room link (no gate) | No browser QR | No |
 | **Optical QR Stream** | **Animated Chunked QR via Camera (5–15 FPS, Zstd + BLAKE3)** | No | No | No | No | No | No |
 | **Discovery Reliability** | **3-Layer (Multicast + Broadcast + `/24` TCP Scan)** | Multicast only | Hotspot | Hotspot | Public signaling | BLE + AWDL | UDP broadcast |
-| **Extras** | **APK/IPA + PIN + Profile/Photo + Native WakeLock + Clipboard** | Text clip | APK share | APK share | Text clip | Links | Clipboard + notifications |
+| **Extras** | **APK/IPA + ChaCha20-Poly1305 AEAD + Share Sheet + Live QR Camera + WakeLock** | Text clip | APK share | APK share | Text clip | Links | Clipboard + notifications |
 
 ---
 
@@ -53,7 +53,7 @@
 ### 3. Multi-Recipient Live Broadcast & Priority Control
 - **Send to Multiple People at Once:** Add multiple LAN devices (`Add` or `Add All LAN`) and broadcast your selected files.
 - **Two Live Modes:**
-  - **Simultaneous Mode:** Sends to all selected recipients concurrently.
+  - **Simultaneous Mode:** Sends to all selected recipients concurrently (`1-tap Add All Ready` adds everyone with Receive active).
   - **Priority Order Mode:** Sends in ranked order—tap **Send First** on any recipient at any time to move them to the top of the queue.
 - **Per-Recipient Dashboard:** Track individual status (`Waiting`, `Sending...`, `Paused`, `Done`, `Cancelled`, `Error`), file index (`File 2/5`), live progress bar, and per-person Pause/Resume/Cancel controls.
 
@@ -66,7 +66,7 @@
 ### 5. Optical Animated QR Stream (Air-Gapped Camera Transfer)
 - **Zero-Network File Transfer:** Splits any file with Zstd compression and `BLAKE3` verification into rapid cycling QR frames (`BQ1|...` protocol).
 - **Tunable Speed & Density:** Choose **5 / 10 / 15 FPS** and **240 / 420 / 680 bytes** per QR frame, with Pause/Resume, Prev/Next step controls, loop counter, and live progress (`Chunk X / Y`).
-- **Receiver Assembly:** Reconstructs out-of-order/looped frames in real time, tracks `%` completion, verifies `BLAKE3`, and writes the final file safely.
+- **Receiver Assembly & Live Camera:** Uses `mobile_scanner` on Android/iOS/macOS to scan animated QR frames in real time, reconstructs out-of-order/looped frames, verifies `BLAKE3`, and writes the final file safely.
 
 ### 6. 3-Layer Fast LAN Discovery & Network Diagnostics
 - **Multicast + Broadcast + TCP Scan:** Combines UDP Multicast (`224.0.0.168:53318`), Global/Subnet Broadcast (`255.255.255.255` & `x.x.x.255`), and **Fast Scan LAN** (parallel `/24` TCP probe with 180ms timeout) so devices appear even on strict routers.
@@ -81,7 +81,9 @@
   - *Skip if BLAKE3 hash matches* (instant deduplication)
   - *Auto-rename incoming duplicates* (`file (1).ext`)
   - *Overwrite existing files*
-- **Native Keep-Awake & Permissions:** Enforces `FLAG_KEEP_SCREEN_ON` + runtime storage/camera permissions on Android, `isIdleTimerDisabled` on iOS, `caffeinate` on macOS, `systemd-inhibit` + `zenity`/`kdialog` on Linux, plus Live Clipboard Sync, Adaptive Zstd, Light/Dark theme, and Session Transfer History.
+- **ChaCha20-Poly1305 AEAD Encryption:** Every chunk is encrypted end-to-end with `ChaCha20-Poly1305` using a per-session key derived via `blake3::derive_key`.
+- **OS Share Sheet & Bluetooth Assist:** Appears in Android (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) and iOS (`CFBundleDocumentTypes`) Share Sheets for 1-tap sending, plus an **Enable Bluetooth Assist** button.
+- **Native Keep-Awake & Permissions:** Enforces `FLAG_KEEP_SCREEN_ON` + runtime storage/camera/Bluetooth permissions on Android, `isIdleTimerDisabled` on iOS, `caffeinate` on macOS, `systemd-inhibit` + `zenity`/`kdialog` on Linux, plus Live Clipboard Sync, Adaptive Zstd, Light/Dark theme, and Session Transfer History.
 
 ### 8. Engine Speed Architecture
 - **4-Chunk TCP Pipelining & 16x Default Streams:** Dispatches up to 4 chunks in flight per TCP connection across 4–32 parallel streams (16x default).

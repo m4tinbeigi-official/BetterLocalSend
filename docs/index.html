@@ -770,7 +770,7 @@
         <article class="flagship-card">
           <span class="feat-tag">Flagship • Broadcast</span>
           <h3 data-i18n="fBroadcastTitle">Multi-Recipient Live Broadcast &amp; Priority</h3>
-          <p data-i18n="fBroadcastBody">Send selected files to multiple devices simultaneously or in priority order. Reorder anytime with "Send First" and monitor live per-person progress, MB/s, and Pause/Resume/Cancel controls.</p>
+          <p data-i18n="fBroadcastBody">Send selected files to multiple devices simultaneously (with 1-tap "Add All Ready") or in priority order. Reorder anytime with "Send First" and monitor live per-person progress, MB/s, and Pause/Resume/Cancel controls.</p>
         </article>
         <article class="flagship-card">
           <span class="feat-tag">Flagship • QR + Approval</span>
@@ -796,13 +796,13 @@
         </article>
         <article class="feat-card">
           <span class="feat-tag">Security &amp; Profile</span>
-          <h3>Profiles, PIN &amp; Policies</h3>
-          <p>Custom device profile name (defaults to hostname) &amp; photo avatar, optional PIN lock, Quick Save Accept/Decline dialog, Duplicate Handling (Skip/Auto-Rename/Overwrite), Keep Awake, and Live Clipboard Sync.</p>
+          <h3>ChaCha20-Poly1305, PIN &amp; Profiles</h3>
+          <p>End-to-end ChaCha20-Poly1305 AEAD chunk encryption, optional PIN lock, Quick Save Accept/Decline, Duplicate Handling, custom Profile &amp; Photo, Keep Awake, and Live Clipboard Sync.</p>
         </article>
         <article class="feat-card">
-          <span class="feat-tag">Apps &amp; Files</span>
-          <h3>Mobile Apps &amp; Any File Type</h3>
-          <p>Send .apk, .aab, .xapk, .apkm, .apks, .ipa, media, archives, and nested folders. Pre-compressed app bundles automatically skip Zstd CPU overhead for maximum speed.</p>
+          <span class="feat-tag">Apps &amp; Share Sheet</span>
+          <h3>Share Sheet, APKs &amp; Any File</h3>
+          <p>Appears in Android &amp; iOS Share Sheets for instant sending. Send .apk, .aab, .xapk, .ipa, media, and folders—pre-compressed bundles skip Zstd CPU overhead.</p>
         </article>
         <article class="feat-card">
           <span class="feat-tag">Speed</span>
@@ -811,8 +811,8 @@
         </article>
         <article class="feat-card">
           <span class="feat-tag">Optical QR</span>
-          <h3>Animated QR Stream (Air-Gapped)</h3>
-          <p>Split any file with Zstd + BLAKE3 into 5–15 FPS cycling QR frames so another phone can receive it purely via camera—no Wi-Fi or cable required.</p>
+          <h3>Animated QR Stream (Live Camera)</h3>
+          <p>Split any file with Zstd + BLAKE3 into 5–15 FPS cycling QR frames and scan in real time with the built-in live camera (mobile_scanner) on Android, iOS, and macOS.</p>
         </article>
         <article class="feat-card">
           <span class="feat-tag">Cross-OS</span>
@@ -1018,7 +1018,7 @@
             </tr>
             <tr>
               <td>Mobile Apps (.apk/.ipa) &amp; Extras</td>
-              <td>Full support + PIN + Profile/Photo + Clipboard</td>
+              <td>Share Sheet + ChaCha20-Poly1305 AEAD + Live QR Camera + PIN + Profile/Photo + WakeLock</td>
               <td>Files + text clip</td>
               <td>APK share (ad-heavy)</td>
               <td>APK share (ad-heavy)</td>
