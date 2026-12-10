@@ -1,4 +1,4 @@
-use bls_core::discovery::{fast_lan_scan, run_discovery, DiscoveredPeer};
+use bls_core::discovery::{fast_lan_scan, run_discovery_with_state, DiscoveredPeer};
 use bls_core::network::inspect_network_health;
 use bls_core::protocol::{DeviceType, PeerInfo};
 use bls_core::qr_stream::{encode_file_to_qr_frames, QrStreamAssembler};
@@ -46,6 +46,22 @@ static ACTIVE_SERVER: OnceLock<Mutex<Option<Arc<BlsServer>>>> = OnceLock::new();
 static QR_SHARE_FILES: OnceLock<Arc<RwLock<Vec<PathBuf>>>> = OnceLock::new();
 static QR_CLIENTS: OnceLock<Arc<RwLock<HashMap<String, QrClientRequest>>>> = OnceLock::new();
 static QR_ASSEMBLER: OnceLock<Mutex<QrStreamAssembler>> = OnceLock::new();
+static LOCAL_INFO: OnceLock<Arc<RwLock<PeerInfo>>> = OnceLock::new();
+
+fn local_info_store() -> &'static Arc<RwLock<PeerInfo>> {
+    LOCAL_INFO.get_or_init(|| {
+        Arc::new(RwLock::new(PeerInfo {
+            id: uuid::Uuid::new_v4().to_string(),
+            alias: "BetterLocalSend".into(),
+            device_type: current_device_type(),
+            port: 53318,
+            fingerprint: uuid::Uuid::new_v4().to_string(),
+            capabilities: vec!["parallel".into(), "zstd".into(), "batch".into(), "multipath".into()],
+            all_ips: inspect_network_health().lan_ips,
+            receiving: false,
+        }))
+    })
+}
 
 fn qr_assembler() -> &'static Mutex<QrStreamAssembler> {
     QR_ASSEMBLER.get_or_init(|| Mutex::new(QrStreamAssembler::new()))
@@ -161,6 +177,7 @@ pub unsafe extern "C" fn bls_start_receiver_detached(
                     fingerprint: uuid::Uuid::new_v4().to_string(),
                     capabilities: vec!["parallel".into(), "zstd".into(), "batch".into(), "multipath".into()],
                     all_ips: inspect_network_health().lan_ips,
+                    receiving: true,
                 },
                 receive_dir,
                 shared_dir: None,
@@ -170,6 +187,11 @@ pub unsafe extern "C" fn bls_start_receiver_detached(
             }));
             if let Ok(mut slot) = active_server_slot().lock() {
                 *slot = Some(Arc::clone(&server));
+            }
+            {
+                let mut guard = local_info_store().write().await;
+                guard.receiving = true;
+                guard.port = addr.port();
             }
             let _ = server.serve(addr).await;
         });
@@ -221,37 +243,6 @@ pub extern "C" fn bls_qr_requests_json() -> *mut c_char {
         guard.values().cloned().collect()
     });
     let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
-    CString::new(json).expect("json string").into_raw()
-}
-
-/// Encodes a file into compressed, BLAKE3-verified QR frames for optical camera transfer.
-#[no_mangle]
-pub unsafe extern "C" fn bls_qr_stream_encode_file_json(
-    path_c: *const c_char,
-    chunk_bytes: u32,
-) -> *mut c_char {
-    let path = PathBuf::from(CStr::from_ptr(path_c).to_string_lossy().as_ref());
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    let json = match rt.block_on(encode_file_to_qr_frames(&path, chunk_bytes as usize)) {
-        Ok(stream) => serde_json::json!({ "ok": true, "stream": stream }).to_string(),
-        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
-    };
-    CString::new(json).expect("json string").into_raw()
-}
-
-/// Ingests one scanned `BQ1|...` QR frame and returns live assembly progress JSON.
-#[no_mangle]
-pub unsafe extern "C" fn bls_qr_stream_ingest_json(
-    frame_c: *const c_char,
-    receive_dir_c: *const c_char,
-) -> *mut c_char {
-    let frame = CStr::from_ptr(frame_c).to_string_lossy().to_string();
-    let receive_dir = PathBuf::from(CStr::from_ptr(receive_dir_c).to_string_lossy().as_ref());
-    let res = {
-        let mut guard = qr_assembler().lock().expect("qr assembler lock");
-        guard.ingest(&frame, &receive_dir)
-    };
-    let json = serde_json::to_string(&res).unwrap_or_else(|_| r#"{"ok":false}"#.to_string());
     CString::new(json).expect("json string").into_raw()
 }
 
@@ -590,19 +581,17 @@ pub unsafe extern "C" fn bls_sync_clipboard_json(
 pub unsafe extern "C" fn bls_start_discovery_detached(alias_c: *const c_char, port: u16) -> i32 {
     let alias = CStr::from_ptr(alias_c).to_string_lossy().to_string();
     let peers = Arc::clone(peers_store());
+    let info_store = Arc::clone(local_info_store());
     std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         rt.block_on(async move {
-            let info = PeerInfo {
-                id: uuid::Uuid::new_v4().to_string(),
-                alias,
-                device_type: current_device_type(),
-                port,
-                fingerprint: uuid::Uuid::new_v4().to_string(),
-                capabilities: vec!["parallel".into(), "zstd".into(), "batch".into(), "multipath".into()],
-                all_ips: inspect_network_health().lan_ips,
-            };
-            let _ = run_discovery(info, peers, Some(port)).await;
+            {
+                let mut guard = info_store.write().await;
+                guard.alias = alias;
+                guard.port = port;
+                guard.all_ips = inspect_network_health().lan_ips;
+            }
+            let _ = run_discovery_with_state(info_store, peers, Some(port)).await;
         });
     });
     0
@@ -637,6 +626,7 @@ pub extern "C" fn bls_discovered_peers_json() -> *mut c_char {
                     "port": p.info.port,
                     "device_type": format!("{:?}", p.info.device_type),
                     "all_ips": p.info.all_ips,
+                    "receiving": p.info.receiving,
                 })
             })
             .collect()

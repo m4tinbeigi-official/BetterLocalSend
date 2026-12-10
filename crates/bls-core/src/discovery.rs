@@ -22,6 +22,16 @@ pub async fn run_discovery(
     peers: Arc<RwLock<HashMap<String, DiscoveredPeer>>>,
     multicast_port: Option<u16>,
 ) -> std::io::Result<()> {
+    run_discovery_with_state(Arc::new(RwLock::new(local_info)), peers, multicast_port).await
+}
+
+/// Same as `run_discovery`, but reads `local_info` dynamically on every broadcast tick
+/// so `receiving` status and `alias` updates propagate within 2 seconds.
+pub async fn run_discovery_with_state(
+    local_info: Arc<RwLock<PeerInfo>>,
+    peers: Arc<RwLock<HashMap<String, DiscoveredPeer>>>,
+    multicast_port: Option<u16>,
+) -> std::io::Result<()> {
     let port = multicast_port.unwrap_or(DEFAULT_PORT);
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
     let socket = UdpSocket::bind(bind_addr).await?;
@@ -51,11 +61,15 @@ pub async fn run_discovery(
 
     // Broadcaster task (every 2s for fast discovery)
     let tx_socket = Arc::clone(&socket);
-    let payload = serde_json::to_vec(&local_info).unwrap_or_default();
+    let info_tx = Arc::clone(&local_info);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         loop {
             interval.tick().await;
+            let payload = {
+                let guard = info_tx.read().await;
+                serde_json::to_vec(&*guard).unwrap_or_default()
+            };
             for t in &targets {
                 let _ = tx_socket.send_to(&payload, *t).await;
             }
@@ -63,12 +77,13 @@ pub async fn run_discovery(
     });
 
     // Listener loop
+    let my_id = local_info.read().await.id.clone();
     let mut buf = vec![0u8; 8192];
     loop {
         match socket.recv_from(&mut buf).await {
             Ok((len, addr)) => {
                 if let Ok(info) = serde_json::from_slice::<PeerInfo>(&buf[..len]) {
-                    if info.id == local_info.id {
+                    if info.id == my_id {
                         continue;
                     }
                     let mut guard = peers.write().await;

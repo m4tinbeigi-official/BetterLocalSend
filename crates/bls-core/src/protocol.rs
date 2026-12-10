@@ -35,6 +35,8 @@ pub struct PeerInfo {
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub all_ips: Vec<String>,
+    #[serde(default)]
+    pub receiving: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

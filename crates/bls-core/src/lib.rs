@@ -48,6 +48,7 @@ mod tests {
                 fingerprint: "fp-rx".into(),
                 capabilities: vec!["parallel".into(), "zstd".into(), "batch".into()],
                 all_ips: vec!["127.0.0.1".into()],
+                receiving: true,
             },
             receive_dir: dst_dir.clone(),
             shared_dir: Some(shared_dir.clone()),

@@ -56,6 +56,7 @@ async fn main() -> Result<()> {
                 fingerprint: uuid::Uuid::new_v4().to_string(),
                 capabilities: vec!["parallel".into(), "zstd".into(), "batch".into(), "clipboard".into(), "multipath".into()],
                 all_ips: bls_core::network::inspect_network_health().lan_ips,
+                receiving: true,
             };
 
             let peers: Arc<RwLock<HashMap<String, DiscoveredPeer>>> =

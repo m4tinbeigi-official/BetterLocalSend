@@ -1801,12 +1801,31 @@ class _HomeShellState extends State<HomeShell> {
                           ? allIps.map((ip) => '$ip:$port').join(', ')
                           : primary;
                       final dtype = (p['device_type'] as String? ?? '');
+                      final isReceiving = p['receiving'] == true;
                       final isFav = _favorites.contains(primary);
                       return InputChip(
-                        avatar: Icon(_iconForDeviceType(dtype), size: 16),
-                        label: Text(allIps.length > 1
-                            ? '${p['alias']} ($dtype • ${allIps.length} links)'
-                            : '${p['alias']} ($dtype • $primary)'),
+                        avatar: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Icon(_iconForDeviceType(dtype), size: 16),
+                            if (isReceiving)
+                              Positioned(
+                                right: -2,
+                                bottom: -2,
+                                child: Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: const BoxDecoration(
+                                    color: Colors.green,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        label: Text(
+                          '${p['alias']} ($dtype${isReceiving ? ' • Ready to Receive' : ''}${allIps.length > 1 ? ' • ${allIps.length} links' : ' • $primary'})',
+                        ),
                         selected: _targetCtrl.text.trim() == multiTarget ||
                             _targetCtrl.text.trim() == primary,
                         onPressed: () =>
