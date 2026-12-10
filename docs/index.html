@@ -1,290 +1,833 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>BetterLocalSend — Ultra-Fast Cross-Platform Local File Transfer</title>
-  <meta name="description" content="Open-source, multi-stream local file transfer & sync powered by Rust and Flutter for Android, iOS, Windows, and macOS." />
+  <title>BetterLocalSend: Local Network File Transfer in Rust and Flutter</title>
+  <meta name="description" content="Open-source local network file transfer for Android, macOS, Windows, and iOS using parallel chunked streams, adaptive Zstd, and BLAKE3 verification." />
   <style>
     :root {
-      --bg: #070b14;
-      --surface: #0f172a;
-      --surface-2: #162036;
-      --border: #24324d;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-2: #818cf8;
-      --good: #34d399;
+      --bg: #f7f5f0;
+      --surface: #ffffff;
+      --surface-alt: #efece4;
+      --ink: #141413;
+      --muted: #57534e;
+      --rule: #ddd8ce;
+      --accent: #c84b24;
+      --accent-ink: #ffffff;
+      --code-bg: #1c1b19;
+      --code-ink: #f2efe9;
+      --radius: 8px;
     }
-    * { box-sizing: border-box; }
+
+    html[data-theme="dark"] {
+      --bg: #121211;
+      --surface: #1b1a18;
+      --surface-alt: #24221f;
+      --ink: #f2efe9;
+      --muted: #a8a29e;
+      --rule: #2e2b27;
+      --accent: #e0633a;
+      --accent-ink: #121211;
+      --code-bg: #0c0b0a;
+      --code-ink: #f2efe9;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      background: radial-gradient(circle at 20% 0%, #0f1f3d 0%, var(--bg) 55%);
-      color: var(--text);
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
     }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .container { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+
+    a, button {
+      cursor: pointer;
+    }
+
+    a:focus-visible, button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+
+    a {
+      color: var(--ink);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      text-decoration-color: var(--rule);
+    }
+
+    a:hover {
+      text-decoration-color: var(--accent);
+    }
+
+    .wrap {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
     header {
-      border-bottom: 1px solid var(--border);
-      backdrop-filter: blur(10px);
-      position: sticky;
-      top: 0;
-      background: rgba(7, 11, 20, 0.85);
-      z-index: 10;
+      border-bottom: 1px solid var(--rule);
+      background: var(--bg);
     }
+
     .nav {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      height: 64px;
+      gap: 16px;
+      min-height: 68px;
+      flex-wrap: wrap;
+      padding: 10px 0;
     }
-    .brand { font-weight: 700; font-size: 1.15rem; color: #fff; display: flex; align-items: center; gap: 10px; }
-    .badge {
-      font-size: 0.75rem;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: rgba(56, 189, 248, 0.15);
-      color: var(--accent);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-    }
-    .nav-links { display: flex; gap: 20px; font-size: 0.95rem; }
-    .hero { padding: 72px 0 48px; text-align: center; }
-    .hero h1 {
-      font-size: clamp(2.1rem, 5vw, 3.4rem);
-      line-height: 1.15;
-      margin: 0 0 18px;
-      background: linear-gradient(90deg, #fff, var(--accent), var(--accent-2));
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-    .hero p {
-      max-width: 680px;
-      margin: 0 auto 28px;
-      color: var(--muted);
-      font-size: 1.12rem;
-    }
-    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
-    .btn {
+
+    .brand {
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.01em;
+      text-decoration: none;
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      padding: 12px 20px;
-      border-radius: 10px;
+      gap: 10px;
+    }
+
+    .version-tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      font-weight: 500;
+      padding: 2px 7px;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      color: var(--muted);
+    }
+
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+
+    nav a {
+      font-size: 0.94rem;
+      text-decoration: none;
+      color: var(--muted);
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    nav a:hover {
+      color: var(--ink);
+    }
+
+    .theme-btn {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 0 14px;
+      min-height: 44px;
+      font-size: 0.88rem;
+      font-weight: 500;
+    }
+
+    .theme-btn:hover {
+      border-color: var(--ink);
+    }
+
+    .hero {
+      padding: 64px 0 56px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 48px;
+      align-items: start;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    @media (max-width: 840px) {
+      .hero {
+        grid-template-columns: 1fr;
+        gap: 32px;
+        padding: 40px 0;
+      }
+    }
+
+    h1 {
+      font-size: clamp(2rem, 4.2vw, 3.1rem);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+      margin: 0 0 20px;
+      font-weight: 700;
+    }
+
+    .lead {
+      font-size: 1.08rem;
+      color: var(--muted);
+      margin: 0 0 28px;
+      max-width: 54ch;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 46px;
+      padding: 0 20px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
       font-weight: 600;
       font-size: 0.95rem;
-      border: 1px solid var(--border);
+      text-decoration: none;
+    }
+
+    .btn-primary:hover {
+      opacity: 0.92;
+      text-decoration: none;
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 46px;
+      padding: 0 18px;
       background: var(--surface);
-      color: #fff;
-      transition: transform 0.15s ease, border-color 0.15s ease;
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      font-weight: 500;
+      font-size: 0.95rem;
+      text-decoration: none;
     }
-    .btn:hover { text-decoration: none; transform: translateY(-1px); border-color: var(--accent); }
-    .btn.primary {
-      background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      color: #07101f;
-      border: none;
+
+    .btn-secondary:hover {
+      border-color: var(--ink);
+      text-decoration: none;
     }
-    section { padding: 40px 0; }
-    h2 { font-size: 1.65rem; margin: 0 0 18px; color: #fff; }
-    .grid {
+
+    .release-panel {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 22px;
+    }
+
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .panel-title {
+      font-weight: 600;
+      font-size: 0.98rem;
+      margin: 0;
+    }
+
+    .panel-meta {
+      font-size: 0.85rem;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .platform-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 16px;
+    }
+
+    .tab-btn {
+      background: var(--surface-alt);
+      color: var(--ink);
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 8px 12px;
+      min-height: 44px;
+      font-size: 0.85rem;
+      font-weight: 500;
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--ink);
+      color: var(--bg);
+    }
+
+    .asset-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 16px;
+      gap: 10px;
     }
-    .card {
+
+    .asset-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 12px;
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      background: var(--bg);
+    }
+
+    .asset-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84rem;
+      word-break: break-all;
+    }
+
+    .asset-size {
+      font-size: 0.82rem;
+      color: var(--muted);
+      display: block;
+      margin-top: 2px;
+    }
+
+    .asset-dl {
+      font-size: 0.86rem;
+      font-weight: 600;
+      min-height: 44px;
+      padding: 0 12px;
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--rule);
+      border-radius: 6px;
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 20px;
+      text-decoration: none;
+      white-space: nowrap;
     }
-    .card h3 { margin: 0 0 8px; font-size: 1.08rem; color: #fff; }
-    .card p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+
+    .asset-dl:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .state-box {
+      padding: 16px;
+      border: 1px dashed var(--rule);
+      border-radius: 6px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .architecture {
+      padding: 64px 0;
+      display: grid;
+      grid-template-columns: 0.8fr 1.2fr;
+      gap: 48px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    @media (max-width: 840px) {
+      .architecture {
+        grid-template-columns: 1fr;
+        gap: 28px;
+        padding: 44px 0;
+      }
+    }
+
+    h2 {
+      font-size: 1.55rem;
+      letter-spacing: -0.015em;
+      margin: 0 0 12px;
+    }
+
+    .arch-intro p {
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .arch-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border-top: 1px solid var(--rule);
+    }
+
+    .arch-item {
+      display: grid;
+      grid-template-columns: 44px 1fr;
+      gap: 16px;
+      padding: 20px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .arch-num {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--muted);
+      font-size: 0.9rem;
+      padding-top: 2px;
+    }
+
+    .arch-item h3 {
+      margin: 0 0 6px;
+      font-size: 1.05rem;
+    }
+
+    .arch-item p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .comparison {
+      padding: 56px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      margin-top: 20px;
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      background: var(--surface);
+    }
+
     table {
       width: 100%;
       border-collapse: collapse;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      overflow: hidden;
+      min-width: 560px;
     }
+
     th, td {
-      padding: 14px 16px;
+      padding: 14px 18px;
       text-align: left;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid var(--rule);
       font-size: 0.94rem;
     }
-    th { background: var(--surface-2); color: #fff; }
-    tr:last-child td { border-bottom: none; }
-    .good { color: var(--good); font-weight: 600; }
-    pre {
-      background: #050811;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-      overflow-x: auto;
-      font-size: 0.88rem;
-      color: #cbd5e1;
+
+    th {
+      background: var(--surface-alt);
+      font-weight: 600;
     }
-    footer {
-      border-top: 1px solid var(--border);
-      padding: 28px 0 44px;
-      color: var(--muted);
-      font-size: 0.9rem;
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    .cli-section {
+      padding: 56px 0 68px;
+    }
+
+    .cli-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-top: 20px;
+    }
+
+    @media (max-width: 840px) {
+      .cli-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .cli-box {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 18px;
       display: flex;
-      flex-wrap: wrap;
+      flex-direction: column;
       justify-content: space-between;
       gap: 12px;
+    }
+
+    .cli-box h3 {
+      margin: 0 0 6px;
+      font-size: 0.98rem;
+    }
+
+    .cli-box p {
+      margin: 0;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    pre {
+      margin: 0;
+      padding: 12px;
+      background: var(--code-bg);
+      color: var(--code-ink);
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .copy-btn {
+      align-self: flex-start;
+      background: var(--surface-alt);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      padding: 0 12px;
+      min-height: 44px;
+      font-size: 0.85rem;
+      font-weight: 500;
+    }
+
+    .copy-btn:hover {
+      border-color: var(--ink);
+    }
+
+    footer {
+      border-top: 1px solid var(--rule);
+      padding: 28px 0 40px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .foot-inner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .foot-links {
+      display: flex;
+      gap: 20px;
+      flex-wrap: wrap;
     }
   </style>
 </head>
 <body>
   <header>
-    <div class="container nav">
-      <div class="brand">
+    <div class="wrap nav">
+      <a class="brand" href="#top">
         <span>BetterLocalSend</span>
-        <span class="badge" id="version-badge">v0.1.3</span>
-      </div>
-      <nav class="nav-links">
-        <a href="#features">Features</a>
+        <span class="version-tag" id="version-badge">v0.1.3</span>
+      </a>
+      <nav aria-label="Primary">
+        <a href="#architecture">How it transfers</a>
         <a href="#comparison">Comparison</a>
-        <a href="#quickstart">CLI &amp; Build</a>
+        <a href="#cli">CLI</a>
         <a href="https://github.com/m4tinbeigi-official/BetterLocalSend" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="theme-btn" id="theme-toggle" aria-pressed="false">Dark theme</button>
       </nav>
     </div>
   </header>
 
-  <main class="container">
+  <main id="top" class="wrap">
     <section class="hero">
-      <h1>Local File Transfer, Multiplied in Speed.</h1>
-      <p>
-        An open-source, cross-platform local network transfer &amp; sync engine built with
-        <strong>Rust</strong> and <strong>Flutter</strong> for Android, iOS, Windows, and macOS.
-        Zero cloud, zero accounts, maximum LAN throughput.
-      </p>
-      <div class="cta-row">
-        <a class="btn primary" id="latest-release-btn" href="https://github.com/m4tinbeigi-official/BetterLocalSend/releases/latest" target="_blank" rel="noopener">
-          Download Latest Release
-        </a>
-        <a class="btn" href="https://github.com/m4tinbeigi-official/BetterLocalSend/releases" target="_blank" rel="noopener">
-          APK • macOS (Apple Silicon / Intel) • Windows (64 / 32-bit)
-        </a>
-        <a class="btn" href="https://github.com/m4tinbeigi-official/BetterLocalSend" target="_blank" rel="noopener">
-          Star on GitHub
-        </a>
+      <div>
+        <h1>Send files across your local network at wire speed.</h1>
+        <p class="lead">
+          BetterLocalSend is an open-source transfer engine written in Rust with a Flutter interface for Android, macOS, Windows, and iOS. It splits large files across parallel streams, batches tiny files into one continuous stream, and verifies every chunk with BLAKE3.
+        </p>
+        <div class="actions">
+          <a class="btn-primary" id="primary-download" href="https://github.com/m4tinbeigi-official/BetterLocalSend/releases/latest" target="_blank" rel="noopener">
+            Download latest release
+          </a>
+          <a class="btn-secondary" href="https://github.com/m4tinbeigi-official/BetterLocalSend/releases" target="_blank" rel="noopener">
+            View all releases
+          </a>
+        </div>
+      </div>
+
+      <aside class="release-panel" id="releases" aria-labelledby="release-heading">
+        <div class="panel-head">
+          <h2 class="panel-title" id="release-heading">Release downloads</h2>
+          <span class="panel-meta" id="release-tag">Checking GitHub...</span>
+        </div>
+
+        <div class="platform-tabs" role="tablist" aria-label="Target platform">
+          <button type="button" class="tab-btn" role="tab" aria-selected="true" data-platform="android">Android</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-platform="macos">macOS</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-platform="windows">Windows</button>
+        </div>
+
+        <div id="release-state" class="state-box" aria-live="polite">
+          Loading release assets from GitHub...
+        </div>
+        <ul id="asset-list" class="asset-list" hidden></ul>
+      </aside>
+    </section>
+
+    <section class="architecture" id="architecture">
+      <div class="arch-intro">
+        <h2>Built around local throughput</h2>
+        <p>
+          Standard HTTP file-sharing tools stall on high-latency Wi-Fi links and spend most of their time on per-file handshakes when moving folders of small files. BetterLocalSend moves the transfer engine into Rust and changes how bytes cross the socket.
+        </p>
+      </div>
+
+      <ol class="arch-list">
+        <li class="arch-item">
+          <span class="arch-num">01</span>
+          <div>
+            <h3>Parallel 2 MiB chunk streams</h3>
+            <p>Large files are split into 2 MiB chunks and dispatched concurrently across 4 to 16 TCP connections to saturate available LAN and Wi-Fi bandwidth.</p>
+          </div>
+        </li>
+        <li class="arch-item">
+          <span class="arch-num">02</span>
+          <div>
+            <h3>Continuous batching for small files</h3>
+            <p>Files of 256 KiB or less are packed into one framed binary stream, removing per-file HTTP request and response round-trips.</p>
+          </div>
+        </li>
+        <li class="arch-item">
+          <span class="arch-num">03</span>
+          <div>
+            <h3>Adaptive Zstd compression</h3>
+            <p>Text, source code, and logs are compressed with Zstd level 3 on the fly, while already-compressed formats such as MP4, JPG, ZIP, and APK bypass compression.</p>
+          </div>
+        </li>
+        <li class="arch-item">
+          <span class="arch-num">04</span>
+          <div>
+            <h3>BLAKE3 verification and chunk resume</h3>
+            <p>Receivers track completed chunks in a local state file so interrupted transfers resume without resending finished chunks, and identical files are skipped by hash.</p>
+          </div>
+        </li>
+        <li class="arch-item">
+          <span class="arch-num">05</span>
+          <div>
+            <h3>Two-way browser share, clipboard sync, and remote folders</h3>
+            <p>Host a local web page where any browser can download files or upload back by drag and drop, sync clipboard text between nodes, or pull from a shared folder.</p>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <section class="comparison" id="comparison">
+      <h2>How it compares to LocalSend</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Area</th>
+              <th>LocalSend</th>
+              <th>BetterLocalSend</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Large file transport</td>
+              <td>HTTP(S) upload requests</td>
+              <td>4 to 16 parallel chunked TCP streams</td>
+            </tr>
+            <tr>
+              <td>Folders with many small files</td>
+              <td>Per-file HTTP handshake overhead</td>
+              <td>Single continuous binary stream for files &le; 256 KiB</td>
+            </tr>
+            <tr>
+              <td>Compression</td>
+              <td>None</td>
+              <td>Adaptive Zstd (skips media and archives)</td>
+            </tr>
+            <tr>
+              <td>Resume and deduplication</td>
+              <td>Full-file retry</td>
+              <td>Chunk-level resume + BLAKE3 existing-file skip</td>
+            </tr>
+            <tr>
+              <td>Browser sharing</td>
+              <td>Download-only link</td>
+              <td>Two-way browser upload and download + terminal QR</td>
+            </tr>
+            <tr>
+              <td>Extra capabilities</td>
+              <td>Text clipping</td>
+              <td>Clipboard sync and permissioned remote folder browsing</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
-    <section id="features">
-      <h2>Core Capabilities</h2>
-      <div class="grid">
-        <div class="card">
-          <h3>Parallel Multi-Stream Engine</h3>
-          <p>Splits large files into 2 MiB chunks and transfers them across 4–16 parallel TCP streams to saturate Wi-Fi and LAN links.</p>
+    <section class="cli-section" id="cli">
+      <h2>Command-line usage</h2>
+      <div class="cli-grid">
+        <div class="cli-box">
+          <div>
+            <h3>Start a receiver node</h3>
+            <p>Listen on port 53318 with UDP multicast discovery enabled.</p>
+          </div>
+          <pre><code>bls-cli listen --dir ./downloads --share-dir ./shared --port 53318</code></pre>
+          <button type="button" class="copy-btn" data-copy="bls-cli listen --dir ./downloads --share-dir ./shared --port 53318">Copy command</button>
         </div>
-        <div class="card">
-          <h3>Small-File Stream Batching</h3>
-          <p>Bundles files under 256 KiB into a single continuous binary stream, eliminating per-file handshake overhead on large folders.</p>
+
+        <div class="cli-box">
+          <div>
+            <h3>Send files or folders</h3>
+            <p>Transfer over 8 parallel streams with adaptive Zstd.</p>
+          </div>
+          <pre><code>bls-cli send 192.168.1.50:53318 ./my_folder --streams 8</code></pre>
+          <button type="button" class="copy-btn" data-copy="bls-cli send 192.168.1.50:53318 ./my_folder --streams 8">Copy command</button>
         </div>
-        <div class="card">
-          <h3>Adaptive Zstd Compression</h3>
-          <p>Compresses text, source code, and logs on the fly while automatically skipping already-compressed formats like MP4, JPG, ZIP, and APK.</p>
-        </div>
-        <div class="card">
-          <h3>Pause, Resume &amp; BLAKE3</h3>
-          <p>Tracks completed chunks in <code>.bls-state.json</code>, verifies every chunk with BLAKE3, and skips identical existing files automatically.</p>
-        </div>
-        <div class="card">
-          <h3>Two-Way Web Share + QR</h3>
-          <p>Host a browser interface where any device on the network can both download shared files and drag-and-drop upload back to you.</p>
-        </div>
-        <div class="card">
-          <h3>Clipboard Sync &amp; Remote Browse</h3>
-          <p>Push live clipboard snippets across devices and browse or pull files from a peer's permissioned shared folder.</p>
+
+        <div class="cli-box">
+          <div>
+            <h3>Host two-way web share</h3>
+            <p>Serve a local upload and download page with a QR code.</p>
+          </div>
+          <pre><code>bls-cli web-share --dir ./shared --receive-dir ./downloads --port 8080</code></pre>
+          <button type="button" class="copy-btn" data-copy="bls-cli web-share --dir ./shared --receive-dir ./downloads --port 8080">Copy command</button>
         </div>
       </div>
-    </section>
-
-    <section id="comparison">
-      <h2>BetterLocalSend vs LocalSend</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Capability</th>
-            <th>LocalSend</th>
-            <th>BetterLocalSend</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>Transfer Transport</td>
-            <td>Single / limited HTTP(S) streams</td>
-            <td class="good">4–16 Parallel Chunked Streams</td>
-          </tr>
-          <tr>
-            <td>Many Small Files</td>
-            <td>Per-file HTTP request overhead</td>
-            <td class="good">Continuous Binary Stream Batching</td>
-          </tr>
-          <tr>
-            <td>Compression</td>
-            <td>None</td>
-            <td class="good">Adaptive Zstd (auto-skips media/archives)</td>
-          </tr>
-          <tr>
-            <td>Resume &amp; Deduplication</td>
-            <td>Basic retry</td>
-            <td class="good">Chunk-level Resume + BLAKE3 Hash Skip</td>
-          </tr>
-          <tr>
-            <td>Web Share</td>
-            <td>Download-only link</td>
-            <td class="good">Two-Way Browser Upload &amp; Download + QR</td>
-          </tr>
-          <tr>
-            <td>Extra Collaboration</td>
-            <td>Text sharing</td>
-            <td class="good">Live Clipboard Sync + Remote Shared Folder</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
-
-    <section id="quickstart">
-      <h2>Quick Start (Rust Core &amp; CLI)</h2>
-      <pre><code># Run unit &amp; integration tests
-cargo test --workspace
-
-# Start a receiver node (with optional shared folder)
-cargo run -p bls-cli -- listen --dir ./downloads --share-dir ./shared --port 53318
-
-# Send a file or folder using 8 parallel streams + adaptive Zstd
-cargo run -p bls-cli -- send 192.168.1.50:53318 ./my_folder --streams 8
-
-# Host Two-Way Web Share (browser upload &amp; download + terminal QR)
-cargo run -p bls-cli -- web-share --dir ./shared --receive-dir ./downloads --port 8080</code></pre>
     </section>
   </main>
 
-  <footer class="container">
-    <span>BetterLocalSend • Open-Source under the MIT License</span>
-    <span><a href="https://github.com/m4tinbeigi-official/BetterLocalSend">github.com/m4tinbeigi-official/BetterLocalSend</a></span>
+  <footer>
+    <div class="wrap foot-inner">
+      <span>BetterLocalSend, released under the MIT License.</span>
+      <div class="foot-links">
+        <a href="https://github.com/m4tinbeigi-official/BetterLocalSend" target="_blank" rel="noopener">Source on GitHub</a>
+        <a href="https://github.com/m4tinbeigi-official/BetterLocalSend/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/m4tinbeigi-official/BetterLocalSend/actions" target="_blank" rel="noopener">Build status</a>
+      </div>
+    </div>
   </footer>
 
   <script>
-    fetch('https://api.github.com/repos/m4tinbeigi-official/BetterLocalSend/releases/latest')
-      .then(r => r.ok ? r.json() : null)
-      .then(data => {
-        if (data && data.tag_name) {
-          document.getElementById('version-badge').textContent = data.tag_name;
-          const btn = document.getElementById('latest-release-btn');
-          btn.textContent = `Download ${data.tag_name}`;
-          if (data.html_url) btn.href = data.html_url;
+    (function () {
+      const root = document.documentElement;
+      const toggle = document.getElementById('theme-toggle');
+      const saved = localStorage.getItem('bls-theme');
+      if (saved === 'dark' || saved === 'light') {
+        root.setAttribute('data-theme', saved);
+        toggle.setAttribute('aria-pressed', saved === 'dark' ? 'true' : 'false');
+        toggle.textContent = saved === 'dark' ? 'Light theme' : 'Dark theme';
+      }
+
+      toggle.addEventListener('click', () => {
+        const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        localStorage.setItem('bls-theme', next);
+        toggle.setAttribute('aria-pressed', next === 'dark' ? 'true' : 'false');
+        toggle.textContent = next === 'dark' ? 'Light theme' : 'Dark theme';
+      });
+
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const text = btn.getAttribute('data-copy');
+          try {
+            await navigator.clipboard.writeText(text);
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = 'Copy command'; }, 1500);
+          } catch (_) {
+            btn.textContent = 'Copy failed';
+            setTimeout(() => { btn.textContent = 'Copy command'; }, 1500);
+          }
+        });
+      });
+
+      const stateBox = document.getElementById('release-state');
+      const assetList = document.getElementById('asset-list');
+      const tagLabel = document.getElementById('release-tag');
+      const versionBadge = document.getElementById('version-badge');
+      const primaryBtn = document.getElementById('primary-download');
+      const tabs = Array.from(document.querySelectorAll('.tab-btn'));
+
+      let activePlatform = 'android';
+      let loadedAssets = [];
+
+      function matchPlatform(name, platform) {
+        const n = name.toLowerCase();
+        if (platform === 'android') return n.endsWith('.apk');
+        if (platform === 'macos') return n.endsWith('.dmg');
+        if (platform === 'windows') return n.endsWith('.exe');
+        return false;
+      }
+
+      function renderAssets() {
+        const filtered = loadedAssets.filter((a) => matchPlatform(a.name, activePlatform));
+        assetList.innerHTML = '';
+        if (filtered.length === 0) {
+          assetList.hidden = true;
+          stateBox.hidden = false;
+          stateBox.textContent = 'No compiled installer found for this platform in the latest release yet. Check GitHub Releases or Actions.';
+          return;
         }
-      })
-      .catch(() => {});
+        stateBox.hidden = true;
+        assetList.hidden = false;
+        filtered.forEach((asset) => {
+          const li = document.createElement('li');
+          li.className = 'asset-row';
+
+          const info = document.createElement('div');
+          const nameEl = document.createElement('span');
+          nameEl.className = 'asset-name';
+          nameEl.textContent = asset.name;
+
+          const sizeEl = document.createElement('span');
+          sizeEl.className = 'asset-size';
+          sizeEl.textContent = (asset.size / (1024 * 1024)).toFixed(1) + ' MB';
+
+          info.appendChild(nameEl);
+          info.appendChild(sizeEl);
+
+          const link = document.createElement('a');
+          link.className = 'asset-dl';
+          link.href = asset.browser_download_url;
+          link.textContent = 'Download';
+          link.rel = 'noopener';
+
+          li.appendChild(info);
+          li.appendChild(link);
+          assetList.appendChild(li);
+        });
+      }
+
+      tabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          activePlatform = tab.getAttribute('data-platform');
+          tabs.forEach((t) => t.setAttribute('aria-selected', t === tab ? 'true' : 'false'));
+          if (loadedAssets.length > 0) renderAssets();
+        });
+      });
+
+      fetch('https://api.github.com/repos/m4tinbeigi-official/BetterLocalSend/releases/latest')
+        .then((res) => {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then((data) => {
+          if (data.tag_name) {
+            tagLabel.textContent = data.tag_name;
+            versionBadge.textContent = data.tag_name;
+            primaryBtn.textContent = 'Download ' + data.tag_name;
+          }
+          if (data.html_url) primaryBtn.href = data.html_url;
+          loadedAssets = Array.isArray(data.assets) ? data.assets : [];
+          if (loadedAssets.length === 0) {
+            stateBox.textContent = 'Release ' + (data.tag_name || '') + ' has no attached assets yet.';
+            return;
+          }
+          renderAssets();
+        })
+        .catch(() => {
+          tagLabel.textContent = 'Unavailable';
+          stateBox.textContent = 'Could not load release metadata from GitHub API. Use the Releases link to download directly.';
+        });
+    })();
   </script>
 </body>
 </html>
