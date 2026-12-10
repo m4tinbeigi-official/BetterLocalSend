@@ -1,0 +1,24 @@
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/**/*.g.dart
+app/**/*.freezed.dart
+
+# Android / iOS / macOS / Windows
+*.iml
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Runtime / test artifacts
+*.bls-part
+.bls-state/

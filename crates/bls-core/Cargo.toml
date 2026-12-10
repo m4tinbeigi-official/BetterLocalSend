@@ -1,0 +1,18 @@
+[package]
+name = "bls-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+zstd.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+bytes.workspace = true
+tracing.workspace = true
+walkdir.workspace = true
+qrcode.workspace = true

@@ -1,0 +1,149 @@
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// Magic header for BetterLocalSend binary framing ("BLS1").
+pub const WIRE_MAGIC: &[u8; 4] = b"BLS1";
+
+/// Default TCP/UDP port for BetterLocalSend.
+pub const DEFAULT_PORT: u16 = 53318;
+
+/// Default UDP multicast address for LAN discovery.
+pub const DEFAULT_MULTICAST_ADDR: &str = "224.0.0.168";
+
+/// Default chunk size for parallel large-file transfers (2 MiB).
+pub const DEFAULT_CHUNK_SIZE: usize = 2 * 1024 * 1024;
+
+/// Files at or below this size are eligible for continuous stream batching.
+pub const SMALL_FILE_THRESHOLD: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DeviceType {
+    Android,
+    Ios,
+    Windows,
+    MacOs,
+    Linux,
+    Cli,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerInfo {
+    pub id: String,
+    pub alias: String,
+    pub device_type: DeviceType,
+    pub port: u16,
+    pub fingerprint: String,
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileManifest {
+    pub file_id: String,
+    /// Relative path (using forward slashes) to preserve directory structure safely.
+    pub relative_path: String,
+    pub size: u64,
+    pub chunk_size: usize,
+    pub total_chunks: u64,
+    pub blake3_hash: String,
+    pub compressed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferSessionRequest {
+    pub session_id: String,
+    pub sender_alias: String,
+    pub files: Vec<FileManifest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileResumeStatus {
+    pub file_id: String,
+    /// Chunk indices already verified and persisted on the receiver.
+    pub completed_chunks: Vec<u64>,
+    pub already_complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferSessionResponse {
+    pub accepted: bool,
+    pub session_id: String,
+    pub file_statuses: Vec<FileResumeStatus>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChunkHeader {
+    pub session_id: String,
+    pub file_id: String,
+    pub chunk_index: u64,
+    pub raw_len: u32,
+    pub wire_len: u32,
+    pub compressed: bool,
+    pub blake3_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmallFileEntryHeader {
+    pub relative_path: String,
+    pub raw_len: u64,
+    pub wire_len: u64,
+    pub compressed: bool,
+    pub blake3_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipboardPayload {
+    pub sender_alias: String,
+    pub mime_type: String,
+    pub data_base64_or_text: String,
+    pub timestamp_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteFileEntry {
+    pub relative_path: String,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum ControlRequest {
+    Ping,
+    StartSession(TransferSessionRequest),
+    PushChunk(ChunkHeader),
+    PushSmallBatch { session_id: String, count: u32 },
+    SyncClipboard(ClipboardPayload),
+    ListSharedFolder,
+    PullSharedFile { relative_path: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum ControlResponse {
+    Pong(PeerInfo),
+    SessionAccepted(TransferSessionResponse),
+    ChunkAck { file_id: String, chunk_index: u64, ok: bool, error: Option<String> },
+    BatchAck { received_count: u32, ok: bool, error: Option<String> },
+    ClipboardAck { ok: bool },
+    SharedFolderList(Vec<RemoteFileEntry>),
+    PullFileReady { size: u64, blake3_hash: String },
+    Error(String),
+}
+
+/// Sanitizes a relative path from a peer to prevent path traversal attacks.
+pub fn sanitize_relative_path(raw: &str) -> Option<std::path::PathBuf> {
+    let mut clean = std::path::PathBuf::new();
+    for comp in Path::new(raw).components() {
+        match comp {
+            std::path::Component::Normal(part) => clean.push(part),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
