@@ -263,8 +263,33 @@ class _HomeShellState extends State<HomeShell> {
         _ingestQrFrame(call.arguments as String);
       }
     });
+    _platformChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onSharedFiles' && call.arguments is List) {
+        final paths = (call.arguments as List).whereType<String>().toList();
+        if (paths.isNotEmpty) {
+          setState(() => _tabIndex = 0);
+          _enqueuePathList(paths);
+        }
+      }
+    });
     _requestMobilePermissions();
     _applyKeepAwake(_keepAwake);
+  }
+
+  Future<void> _enableBluetoothAssist() async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        await _platformChannel.invokeMethod('enableBluetooth');
+      } catch (_) {}
+    }
+    final addr = _targetCtrl.text.trim();
+    if (addr.isNotEmpty) {
+      await Isolate.run(() {
+        final b = BlsEngineBridge.tryOpen();
+        return b.syncClipboard(addr, '__BLS_BT_ASSIST__', _currentAlias);
+      });
+    }
+    _showSnack('Bluetooth assist enabled & receiver notified.');
   }
 
   Future<void> _requestMobilePermissions() async {
@@ -1934,6 +1959,11 @@ class _HomeShellState extends State<HomeShell> {
                       onPressed: _openInstantQrShare,
                       icon: const Icon(Icons.qr_code_2_rounded, size: 18),
                       label: const Text('Instant QR for Selected Files'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _enableBluetoothAssist,
+                      icon: const Icon(Icons.bluetooth_searching_rounded, size: 18),
+                      label: const Text('Enable Bluetooth Assist'),
                     ),
                   ],
                 ),

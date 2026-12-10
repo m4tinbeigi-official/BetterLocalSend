@@ -64,9 +64,27 @@ jobs:
               <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
               <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
               <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
+              <uses-permission android:name="android.permission.BLUETOOTH"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN"/>
           """
           if "CHANGE_WIFI_MULTICAST_STATE" not in s:
               s = s.replace("<application", perms + "\n    <application", 1)
+          share_intent = """
+              <intent-filter>
+                  <action android:name="android.intent.action.SEND"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                  <data android:mimeType="*/*"/>
+              </intent-filter>
+              <intent-filter>
+                  <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                  <data android:mimeType="*/*"/>
+              </intent-filter>
+          """
+          if "android.intent.action.SEND" not in s:
+              s = s.replace("</activity>", share_intent + "\n        </activity>", 1)
           open(p, "w").write(s)
           PY
           for d in android/app/src/main/res/mipmap-*; do
@@ -79,43 +97,96 @@ jobs:
           $PKG_LINE
 
           import android.Manifest
+          import android.bluetooth.BluetoothAdapter
+          import android.content.Intent
+          import android.net.Uri
           import android.os.Build
           import android.view.WindowManager
           import androidx.core.app.ActivityCompat
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
           import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+          import java.io.FileOutputStream
 
           class MainActivity : FlutterActivity() {
+              private var platformChannel: MethodChannel? = null
+
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
-                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "better_localsend/platform")
-                      .setMethodCallHandler { call, result ->
-                          when (call.method) {
-                              "requestPermissions" -> {
-                                  val perms = mutableListOf(Manifest.permission.CAMERA)
-                                  if (Build.VERSION.SDK_INT >= 33) {
-                                      perms.add(Manifest.permission.READ_MEDIA_IMAGES)
-                                      perms.add(Manifest.permission.READ_MEDIA_VIDEO)
-                                      perms.add(Manifest.permission.READ_MEDIA_AUDIO)
-                                  } else {
-                                      perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                                      perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                                  }
-                                  ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
-                                  result.success(true)
+                  val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "better_localsend/platform")
+                  platformChannel = ch
+                  ch.setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "requestPermissions" -> {
+                              val perms = mutableListOf(Manifest.permission.CAMERA)
+                              if (Build.VERSION.SDK_INT >= 33) {
+                                  perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+                                  perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+                                  perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+                              } else {
+                                  perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                  perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                               }
-                              "setKeepAwake" -> {
-                                  val on = call.arguments as? Boolean ?: false
-                                  runOnUiThread {
-                                      if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                      else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                  }
-                                  result.success(true)
+                              if (Build.VERSION.SDK_INT >= 31) {
+                                  perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+                                  perms.add(Manifest.permission.BLUETOOTH_SCAN)
                               }
-                              else -> result.notImplemented()
+                              ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
+                              result.success(true)
                           }
+                          "setKeepAwake" -> {
+                              val on = call.arguments as? Boolean ?: false
+                              runOnUiThread {
+                                  if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                  else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                              }
+                              result.success(true)
+                          }
+                          "enableBluetooth" -> {
+                              try {
+                                  val intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                                  startActivityForResult(intent, 102)
+                              } catch (_: Exception) {}
+                              result.success(true)
+                          }
+                          else -> result.notImplemented()
                       }
+                  }
+                  handleShareIntent(intent)
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  handleShareIntent(intent)
+              }
+
+              private fun handleShareIntent(intent: Intent?) {
+                  if (intent == null) return
+                  val uris = mutableListOf<Uri>()
+                  if (intent.action == Intent.ACTION_SEND) {
+                      (intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
+                  } else if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                      intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+                  }
+                  if (uris.isEmpty()) return
+                  val paths = uris.mapNotNull { copyUriToCache(it) }
+                  if (paths.isNotEmpty()) {
+                      platformChannel?.invokeMethod("onSharedFiles", paths)
+                  }
+              }
+
+              private fun copyUriToCache(uri: Uri): String? {
+                  return try {
+                      val name = uri.lastPathSegment?.substringAfterLast('/') ?: "shared_file"
+                      val outFile = File(cacheDir, name)
+                      contentResolver.openInputStream(uri)?.use { input ->
+                          FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                      }
+                      outFile.absolutePath
+                  } catch (_: Exception) {
+                      null
+                  }
               }
           }
           EOF
