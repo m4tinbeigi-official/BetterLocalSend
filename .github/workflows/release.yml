@@ -229,6 +229,9 @@ jobs:
         working-directory: app
         run: |
           flutter create --platforms=macos --project-name better_localsend .
+          for f in macos/Runner/Assets.xcassets/AppIcon.appiconset/*.png; do
+            [ -f "$f" ] && cp assets/icon.png "$f"
+          done
           flutter pub get
           flutter build macos --config-only --release
       - name: Build & package Apple Silicon (arm64) + Intel (x86_64)
@@ -333,9 +336,13 @@ jobs:
           pl["NSBonjourServices"] = ["_bls._tcp", "_bls._udp"]
           pl["UIFileSharingEnabled"] = True
           pl["LSSupportsOpeningDocumentsInPlace"] = True
+          pl["CFBundleDocumentTypes"] = [{"CFBundleTypeName": "All Files", "LSHandlerRank": "Alternate", "LSItemContentTypes": ["public.item"]}]
           with open(p, "wb") as f:
               plistlib.dump(pl, f)
           PY
+          for f in ios/Runner/Assets.xcassets/AppIcon.appiconset/*.png; do
+            [ -f "$f" ] && cp assets/icon.png "$f"
+          done
           cat > ios/Runner/AppDelegate.swift <<'EOF'
           import Flutter
           import UIKit
