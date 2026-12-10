@@ -57,6 +57,7 @@ jobs:
               <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
               <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
               <uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <uses-permission android:name="android.permission.CAMERA"/>
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
               <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
@@ -206,6 +207,7 @@ jobs:
           with open(p, "rb") as f:
               pl = plistlib.load(f)
           pl["NSLocalNetworkUsageDescription"] = "BetterLocalSend needs Local Network access to discover and transfer files with nearby devices."
+          pl["NSCameraUsageDescription"] = "BetterLocalSend uses the camera to scan optical QR stream file transfers."
           pl["NSBonjourServices"] = ["_bls._tcp", "_bls._udp"]
           pl["UIFileSharingEnabled"] = True
           pl["LSSupportsOpeningDocumentsInPlace"] = True

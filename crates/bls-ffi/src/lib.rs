@@ -1,6 +1,7 @@
 use bls_core::discovery::{fast_lan_scan, run_discovery, DiscoveredPeer};
 use bls_core::network::inspect_network_health;
 use bls_core::protocol::{DeviceType, PeerInfo};
+use bls_core::qr_stream::{encode_file_to_qr_frames, QrStreamAssembler};
 use bls_core::transfer::{
     BlsClient, BlsServer, ConflictMode, ServerConfig, TransferControl, TransferError,
 };
@@ -44,6 +45,11 @@ static DISCOVERED_PEERS: OnceLock<Arc<RwLock<HashMap<String, DiscoveredPeer>>>> 
 static ACTIVE_SERVER: OnceLock<Mutex<Option<Arc<BlsServer>>>> = OnceLock::new();
 static QR_SHARE_FILES: OnceLock<Arc<RwLock<Vec<PathBuf>>>> = OnceLock::new();
 static QR_CLIENTS: OnceLock<Arc<RwLock<HashMap<String, QrClientRequest>>>> = OnceLock::new();
+static QR_ASSEMBLER: OnceLock<Mutex<QrStreamAssembler>> = OnceLock::new();
+
+fn qr_assembler() -> &'static Mutex<QrStreamAssembler> {
+    QR_ASSEMBLER.get_or_init(|| Mutex::new(QrStreamAssembler::new()))
+}
 
 fn active_server_slot() -> &'static Mutex<Option<Arc<BlsServer>>> {
     ACTIVE_SERVER.get_or_init(|| Mutex::new(None))
@@ -215,6 +221,37 @@ pub extern "C" fn bls_qr_requests_json() -> *mut c_char {
         guard.values().cloned().collect()
     });
     let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+    CString::new(json).expect("json string").into_raw()
+}
+
+/// Encodes a file into compressed, BLAKE3-verified QR frames for optical camera transfer.
+#[no_mangle]
+pub unsafe extern "C" fn bls_qr_stream_encode_file_json(
+    path_c: *const c_char,
+    chunk_bytes: u32,
+) -> *mut c_char {
+    let path = PathBuf::from(CStr::from_ptr(path_c).to_string_lossy().as_ref());
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let json = match rt.block_on(encode_file_to_qr_frames(&path, chunk_bytes as usize)) {
+        Ok(stream) => serde_json::json!({ "ok": true, "stream": stream }).to_string(),
+        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+    };
+    CString::new(json).expect("json string").into_raw()
+}
+
+/// Ingests one scanned `BQ1|...` QR frame and returns live assembly progress JSON.
+#[no_mangle]
+pub unsafe extern "C" fn bls_qr_stream_ingest_json(
+    frame_c: *const c_char,
+    receive_dir_c: *const c_char,
+) -> *mut c_char {
+    let frame = CStr::from_ptr(frame_c).to_string_lossy().to_string();
+    let receive_dir = PathBuf::from(CStr::from_ptr(receive_dir_c).to_string_lossy().as_ref());
+    let res = {
+        let mut guard = qr_assembler().lock().expect("qr assembler lock");
+        guard.ingest(&frame, &receive_dir)
+    };
+    let json = serde_json::to_string(&res).unwrap_or_else(|_| r#"{"ok":false}"#.to_string());
     CString::new(json).expect("json string").into_raw()
 }
 
@@ -605,5 +642,36 @@ pub extern "C" fn bls_discovered_peers_json() -> *mut c_char {
             .collect()
     });
     let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+    CString::new(json).expect("json string").into_raw()
+}
+
+/// Encodes a file into compressed, BLAKE3-verified QR frames for optical camera transfer.
+#[no_mangle]
+pub unsafe extern "C" fn bls_qr_stream_encode_file_json(
+    path_c: *const c_char,
+    chunk_bytes: u32,
+) -> *mut c_char {
+    let path = PathBuf::from(CStr::from_ptr(path_c).to_string_lossy().as_ref());
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let json = match rt.block_on(encode_file_to_qr_frames(&path, chunk_bytes as usize)) {
+        Ok(stream) => serde_json::json!({ "ok": true, "stream": stream }).to_string(),
+        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+    };
+    CString::new(json).expect("json string").into_raw()
+}
+
+/// Ingests one scanned `BQ1|...` QR frame and returns live assembly progress JSON.
+#[no_mangle]
+pub unsafe extern "C" fn bls_qr_stream_ingest_json(
+    frame_c: *const c_char,
+    receive_dir_c: *const c_char,
+) -> *mut c_char {
+    let frame = CStr::from_ptr(frame_c).to_string_lossy().to_string();
+    let receive_dir = PathBuf::from(CStr::from_ptr(receive_dir_c).to_string_lossy().as_ref());
+    let res = {
+        let mut guard = qr_assembler().lock().expect("qr assembler lock");
+        guard.ingest(&frame, &receive_dir)
+    };
+    let json = serde_json::to_string(&res).unwrap_or_else(|_| r#"{"ok":false}"#.to_string());
     CString::new(json).expect("json string").into_raw()
 }

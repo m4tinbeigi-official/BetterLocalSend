@@ -207,6 +207,22 @@ class _HomeShellState extends State<HomeShell> {
   bool _webShareRunning = false;
   final _webShareDirCtrl = TextEditingController(text: _defaultDownloadsDir());
 
+  // Optical QR Stream (Camera Chunked Transfer) state
+  static const _qrCameraChannel = MethodChannel('better_localsend/qr_camera');
+  final _qrSourceCtrl = TextEditingController();
+  final _qrIngestCtrl = TextEditingController();
+  int _qrFps = 10;
+  int _qrChunkBytes = 420;
+  bool _qrEncoding = false;
+  bool _qrPlaying = false;
+  int _qrFrameIdx = 0;
+  int _qrLoopCount = 1;
+  String _qrFileName = '';
+  int _qrCompressedBytes = 0;
+  List<Map<String, dynamic>> _qrFrames = const [];
+  Map<String, dynamic>? _qrIngestStatus;
+  Timer? _qrPlayTimer;
+
   Timer? _healthTimer;
   Timer? _incomingTimer;
 
@@ -240,6 +256,11 @@ class _HomeShellState extends State<HomeShell> {
         Timer.periodic(const Duration(seconds: 4), (_) => _refreshHealth());
     _incomingTimer =
         Timer.periodic(const Duration(seconds: 1), (_) => _pollIncoming());
+    _qrCameraChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onQrScanned' && call.arguments is String) {
+        _ingestQrFrame(call.arguments as String);
+      }
+    });
   }
 
   String get _currentAlias {
@@ -635,6 +656,7 @@ class _HomeShellState extends State<HomeShell> {
   void dispose() {
     _healthTimer?.cancel();
     _incomingTimer?.cancel();
+    _qrPlayTimer?.cancel();
     _aliasCtrl.dispose();
     _recvDirCtrl.dispose();
     _recvPinCtrl.dispose();
@@ -643,6 +665,8 @@ class _HomeShellState extends State<HomeShell> {
     _pathCtrl.dispose();
     _clipCtrl.dispose();
     _webShareDirCtrl.dispose();
+    _qrSourceCtrl.dispose();
+    _qrIngestCtrl.dispose();
     super.dispose();
   }
 
@@ -1376,6 +1400,80 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  Future<void> _startQrStreamSend() async {
+    final path = _qrSourceCtrl.text.trim();
+    if (path.isEmpty) {
+      _showSnack('Select or enter a file path for QR Stream.');
+      return;
+    }
+    setState(() {
+      _qrEncoding = true;
+      _qrPlaying = false;
+    });
+    _qrPlayTimer?.cancel();
+    final bytes = _qrChunkBytes;
+    final res = await Isolate.run(() {
+      final b = BlsEngineBridge.tryOpen();
+      return b.qrStreamEncodeFile(path, chunkBytes: bytes);
+    });
+    if (!mounted) return;
+    if (res['ok'] != true) {
+      setState(() => _qrEncoding = false);
+      _showSnack('QR encode failed: ${res['error']}');
+      return;
+    }
+    final stream = res['stream'] as Map<String, dynamic>;
+    final frames = (stream['frames'] as List).cast<Map<String, dynamic>>();
+    setState(() {
+      _qrEncoding = false;
+      _qrFrames = frames;
+      _qrFileName = stream['file_name'] as String? ?? '';
+      _qrCompressedBytes = (stream['wire_len'] as num?)?.toInt() ?? 0;
+      _qrFrameIdx = 0;
+      _qrLoopCount = 1;
+      _qrPlaying = frames.isNotEmpty;
+    });
+    _restartQrTimer();
+  }
+
+  void _restartQrTimer() {
+    _qrPlayTimer?.cancel();
+    if (!_qrPlaying || _qrFrames.isEmpty) return;
+    final ms = (1000 / _qrFps).round().clamp(40, 1000);
+    _qrPlayTimer = Timer.periodic(Duration(milliseconds: ms), (_) {
+      if (!mounted || !_qrPlaying || _qrFrames.isEmpty) return;
+      setState(() {
+        if (_qrFrameIdx + 1 >= _qrFrames.length) {
+          _qrFrameIdx = 0;
+          _qrLoopCount++;
+        } else {
+          _qrFrameIdx++;
+        }
+      });
+    });
+  }
+
+  void _ingestQrFrame(String frame) {
+    final trimmed = frame.trim();
+    if (trimmed.isEmpty) return;
+    final res = _bridge.qrStreamIngest(trimmed, _recvDirCtrl.text.trim());
+    if (!mounted) return;
+    setState(() => _qrIngestStatus = res);
+    if (res['completed'] == true) {
+      _showSnack('Optical QR transfer complete: ${res['saved_path']}');
+    }
+  }
+
+  Future<void> _startNativeQrCamera() async {
+    try {
+      await _qrCameraChannel.invokeMethod('startScanner');
+    } catch (_) {
+      _showSnack(
+        'Native camera plugin not attached on this build; paste or scan frames below.',
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.of(context).size.width >= 760;
@@ -1383,6 +1481,7 @@ class _HomeShellState extends State<HomeShell> {
       _buildSendView(context),
       _buildReceiveView(context),
       _buildWebShareView(context),
+      _buildQrStreamView(context),
       _buildNetworkAndSettingsView(context),
       _buildAboutCreatorView(context),
     ];
@@ -1460,6 +1559,9 @@ class _HomeShellState extends State<HomeShell> {
                     icon: Icon(Icons.language_rounded),
                     label: Text('Web Share')),
                 NavigationRailDestination(
+                    icon: Icon(Icons.qr_code_scanner_rounded),
+                    label: Text('QR Stream')),
+                NavigationRailDestination(
                     icon: Icon(Icons.tune_rounded), label: Text('Network')),
                 NavigationRailDestination(
                     icon: Icon(Icons.person_rounded), label: Text('Creator')),
@@ -1498,6 +1600,9 @@ class _HomeShellState extends State<HomeShell> {
                     icon: Icon(Icons.download_rounded), label: 'Receive'),
                 NavigationDestination(
                     icon: Icon(Icons.language_rounded), label: 'Web Share'),
+                NavigationDestination(
+                    icon: Icon(Icons.qr_code_scanner_rounded),
+                    label: 'QR Stream'),
                 NavigationDestination(
                     icon: Icon(Icons.tune_rounded), label: 'Network'),
                 NavigationDestination(
@@ -2418,6 +2523,275 @@ class _HomeShellState extends State<HomeShell> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildQrStreamView(BuildContext context) {
+    final currentFrame = (_qrFrames.isNotEmpty && _qrFrameIdx < _qrFrames.length)
+        ? _qrFrames[_qrFrameIdx]
+        : null;
+    final qrSize = (currentFrame?['size'] as num?)?.toInt() ?? 0;
+    final qrMods =
+        (currentFrame?['modules'] as List?)?.cast<int>() ?? const <int>[];
+    final sendProgress = _qrFrames.isEmpty
+        ? 0.0
+        : ((_qrFrameIdx + 1) / _qrFrames.length).clamp(0.0, 1.0);
+
+    final rxOk = _qrIngestStatus?['ok'] == true;
+    final rxGot = (_qrIngestStatus?['received_chunks'] as num?)?.toInt() ?? 0;
+    final rxTot = (_qrIngestStatus?['total_chunks'] as num?)?.toInt() ?? 0;
+    final rxPct = ((_qrIngestStatus?['percent'] as num?) ?? 0).toDouble();
+    final rxName = _qrIngestStatus?['file_name'] as String? ?? '';
+    final rxSaved = _qrIngestStatus?['saved_path'] as String?;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Optical Animated QR Stream (Air-Gapped Camera Send)',
+                    style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 6),
+                Text(
+                  'Splits any file with Zstd + BLAKE3 into rapid cycling QR frames so another phone can receive it purely via camera—no Wi-Fi or cable needed.',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _qrSourceCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'File Path to Stream via QR',
+                          border: OutlineInputBorder(),
+                          prefixIcon: Icon(Icons.insert_drive_file_rounded),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      height: 54,
+                      child: FilledButton.tonalIcon(
+                        onPressed: () async {
+                          if (Platform.isAndroid || Platform.isIOS) {
+                            await _openMobileFilePicker(directoriesOnly: false);
+                            if (_queue.isNotEmpty) {
+                              setState(() => _qrSourceCtrl.text = _queue.last.path);
+                            }
+                          } else {
+                            final picked = await _pickPathsNative(
+                                multiple: false, directoriesOnly: false);
+                            if (picked.isNotEmpty) {
+                              setState(() => _qrSourceCtrl.text = picked.first);
+                            }
+                          }
+                        },
+                        icon: const Icon(Icons.folder_open_rounded),
+                        label: const Text('Pick'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Speed (FPS):',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    for (final fps in [5, 10, 15])
+                      ChoiceChip(
+                        label: Text('$fps FPS'),
+                        selected: _qrFps == fps,
+                        onSelected: (_) {
+                          setState(() => _qrFps = fps);
+                          _restartQrTimer();
+                        },
+                      ),
+                    const SizedBox(width: 8),
+                    const Text('Chunk:',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    for (final b in [240, 420, 680])
+                      ChoiceChip(
+                        label: Text('${b}B'),
+                        selected: _qrChunkBytes == b,
+                        onSelected: (_) => setState(() => _qrChunkBytes = b),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: FilledButton.icon(
+                    onPressed: _qrEncoding ? null : _startQrStreamSend,
+                    icon: _qrEncoding
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.qr_code_2_rounded),
+                    label: Text(_qrEncoding
+                        ? 'Compressing & Encoding QR Frames...'
+                        : 'Generate & Start Animated QR'),
+                  ),
+                ),
+                if (_qrFrames.isNotEmpty) ...[
+                  const SizedBox(height: 18),
+                  Center(
+                    child: qrSize > 0 && qrMods.length == qrSize * qrSize
+                        ? Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: CustomPaint(
+                              size: const Size(240, 240),
+                              painter: _QrPainter(size: qrSize, modules: qrMods),
+                            ),
+                          )
+                        : const Text('QR frame too large; lower chunk bytes.'),
+                  ),
+                  const SizedBox(height: 12),
+                  LinearProgressIndicator(
+                    value: sendProgress,
+                    minHeight: 6,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'File: $_qrFileName (${(_qrCompressedBytes / 1024).toStringAsFixed(1)} KB compressed) • Chunk ${_qrFrameIdx + 1} / ${_qrFrames.length} • Loop #$_qrLoopCount • $_qrFps FPS',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () {
+                          setState(() => _qrPlaying = !_qrPlaying);
+                          _restartQrTimer();
+                        },
+                        icon: Icon(
+                            _qrPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                        label: Text(_qrPlaying ? 'Pause' : 'Resume'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          setState(() {
+                            _qrPlaying = false;
+                            _qrFrameIdx = (_qrFrameIdx - 1 + _qrFrames.length) %
+                                _qrFrames.length;
+                          });
+                          _qrPlayTimer?.cancel();
+                        },
+                        icon: const Icon(Icons.skip_previous_rounded),
+                        label: const Text('Prev'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          setState(() {
+                            _qrPlaying = false;
+                            _qrFrameIdx = (_qrFrameIdx + 1) % _qrFrames.length;
+                          });
+                          _qrPlayTimer?.cancel();
+                        },
+                        icon: const Icon(Icons.skip_next_rounded),
+                        label: const Text('Next'),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Receive via Camera / Scanned QR Frames',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: _startNativeQrCamera,
+                      icon: const Icon(Icons.camera_alt_rounded),
+                      label: const Text('Open Camera Scanner'),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Listens to camera scanner & reconstructs file automatically.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _qrIngestCtrl,
+                        onSubmitted: (val) {
+                          _ingestQrFrame(val);
+                          _qrIngestCtrl.clear();
+                        },
+                        decoration: const InputDecoration(
+                          labelText: 'Scanned BQ1 Frame Input (Camera / Scanner)',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      height: 54,
+                      child: FilledButton(
+                        onPressed: () {
+                          _ingestQrFrame(_qrIngestCtrl.text);
+                          _qrIngestCtrl.clear();
+                        },
+                        child: const Text('Ingest'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_qrIngestStatus != null) ...[
+                  const SizedBox(height: 12),
+                  LinearProgressIndicator(
+                    value: (rxPct / 100.0).clamp(0.0, 1.0),
+                    minHeight: 6,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    rxOk
+                        ? (rxSaved != null
+                            ? 'Completed & BLAKE3 Verified: $rxSaved'
+                            : 'Receiving $rxName: $rxGot / $rxTot chunks (${rxPct.toStringAsFixed(1)}%)')
+                        : 'Error: ${_qrIngestStatus?['error']}',
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 

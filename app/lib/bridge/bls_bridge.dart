@@ -37,6 +37,10 @@ typedef _FastScanNative = Pointer<Utf8> Function(Uint16);
 typedef _FastScanDart = Pointer<Utf8> Function(int);
 typedef _SetQrFilesNative = Int32 Function(Pointer<Utf8>);
 typedef _SetQrFilesDart = int Function(Pointer<Utf8>);
+typedef _QrEncodeNative = Pointer<Utf8> Function(Pointer<Utf8>, Uint32);
+typedef _QrEncodeDart = Pointer<Utf8> Function(Pointer<Utf8>, int);
+typedef _QrIngestNative = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _QrIngestDart = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 
 class NetworkHealth {
   NetworkHealth({
@@ -414,6 +418,44 @@ class BlsEngineBridge {
       return fn(cidPtr, approve ? 1 : 0);
     } finally {
       calloc.free(cidPtr);
+    }
+  }
+
+  Map<String, dynamic> qrStreamEncodeFile(String path, {int chunkBytes = 420}) {
+    final lib = _lib;
+    if (lib == null) {
+      return {'ok': false, 'error': 'Rust FFI library not loaded'};
+    }
+    final fn = lib.lookupFunction<_QrEncodeNative, _QrEncodeDart>('bls_qr_stream_encode_file_json');
+    final free = lib.lookupFunction<_FreeNative, _FreeDart>('bls_free_string');
+    final pPtr = path.toNativeUtf8();
+    try {
+      final ptr = fn(pPtr, chunkBytes);
+      final raw = ptr.toDartString();
+      free(ptr);
+      return jsonDecode(raw) as Map<String, dynamic>;
+    } finally {
+      calloc.free(pPtr);
+    }
+  }
+
+  Map<String, dynamic> qrStreamIngest(String frame, String receiveDir) {
+    final lib = _lib;
+    if (lib == null) {
+      return {'ok': false, 'error': 'Rust FFI library not loaded'};
+    }
+    final fn = lib.lookupFunction<_QrIngestNative, _QrIngestDart>('bls_qr_stream_ingest_json');
+    final free = lib.lookupFunction<_FreeNative, _FreeDart>('bls_free_string');
+    final fPtr = frame.toNativeUtf8();
+    final dPtr = receiveDir.toNativeUtf8();
+    try {
+      final ptr = fn(fPtr, dPtr);
+      final raw = ptr.toDartString();
+      free(ptr);
+      return jsonDecode(raw) as Map<String, dynamic>;
+    } finally {
+      calloc.free(fPtr);
+      calloc.free(dPtr);
     }
   }
 
