@@ -221,8 +221,18 @@ jobs:
         working-directory: app
         run: |
           flutter pub get
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk ../BetterLocalSend-android.apk
+          # Maven Central rate-limits shared runner IPs (HTTP 429); retry with backoff
+          # so a transient upstream throttle does not fail the release.
+          for attempt in 1 2 3 4; do
+            if flutter build apk --release; then
+              cp build/app/outputs/flutter-apk/app-release.apk ../BetterLocalSend-android.apk
+              exit 0
+            fi
+            echo "APK build attempt $attempt failed; retrying in $((attempt * 45))s"
+            sleep $((attempt * 45))
+          done
+          echo "APK build failed after 4 attempts"
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: BetterLocalSend-android
