@@ -1945,7 +1945,7 @@ class _HomeShellState extends State<HomeShell> {
                         controller: _targetCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Send to (pick a device above)',
-                          helperText: 'Usually filled automatically when a device is found',,
+                          helperText: 'Usually filled automatically when a device is found',
                           border: OutlineInputBorder(),
                           prefixIcon: Icon(Icons.devices_rounded),
                         ),
