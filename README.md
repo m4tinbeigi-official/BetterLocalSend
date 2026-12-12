@@ -16,6 +16,19 @@
 
 ---
 
+## Quick Start (no networking knowledge needed)
+
+Three steps: put both devices on the **same Wi-Fi**, open the app on both, pick the other device in the **Send** tab and choose your files. The receiver starts automatically — no setup, no IP addresses, no ports.
+
+- The other device appears under **Devices on your Wi-Fi** in a few seconds.
+- If it does not, tap **Find Devices**.
+- Files land in `Download/BetterLocalSend`.
+- Need to send to a device with nothing installed? Use **Web Share** and open the shown address in any browser.
+
+Persian step-by-step guide: [`docs/GUIDE-FA.md`](docs/GUIDE-FA.md)
+
+---
+
 ## How BetterLocalSend Compares to Alternatives
 
 | Capability | BetterLocalSend | LocalSend | SHAREit | Zapya | Snapdrop / PairDrop | AirDrop / Quick Share | KDE Connect |
