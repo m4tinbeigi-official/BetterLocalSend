@@ -489,6 +489,26 @@ class _HomeShellState extends State<HomeShell> {
     _enqueuePathList(picked);
   }
 
+  /// One-tap path for beginners: pick files and start sending immediately,
+  /// with no queue step and no second button press.
+  Future<void> _sendFilesNow() async {
+    final target = _targetCtrl.text.trim();
+    if (target.isEmpty) {
+      _showSnack('Pick a device first. If none is listed, tap Find Devices.');
+      return;
+    }
+    if (Platform.isAndroid || Platform.isIOS) {
+      await _openMobileFilePicker(directoriesOnly: false, autoStart: true);
+      return;
+    }
+    final picked = await _pickPathsNative(multiple: true, directoriesOnly: false);
+    if (picked.isEmpty) return;
+    _enqueuePathList(picked);
+    if (!_queueRunning) {
+      await _startOrContinueQueue();
+    }
+  }
+
   Future<void> _browseAndQueueFolder() async {
     if (Platform.isAndroid || Platform.isIOS) {
       await _openMobileFilePicker(directoriesOnly: true);
@@ -499,7 +519,7 @@ class _HomeShellState extends State<HomeShell> {
     _enqueuePathList(picked);
   }
 
-  Future<void> _openMobileFilePicker({required bool directoriesOnly}) async {
+  Future<void> _openMobileFilePicker({required bool directoriesOnly, bool autoStart = false}) async {
     var currentDir = Directory(_recvDirCtrl.text.trim());
     if (!currentDir.existsSync()) {
       currentDir = Directory(_defaultDownloadsDir());
@@ -606,10 +626,16 @@ class _HomeShellState extends State<HomeShell> {
                 onPressed: () {
                   Navigator.of(ctx).pop();
                   if (selected.isNotEmpty) {
-                    _enqueuePathList(selected.toList());
+                    final paths = selected.toList();
+                    _enqueuePathList(paths);
+                    if (autoStart && !_queueRunning) {
+                      _startOrContinueQueue();
+                    }
                   }
                 },
-                child: Text('Add (${selected.length})'),
+                child: Text(autoStart
+                    ? 'Send (${selected.length})'
+                    : 'Add (${selected.length})'),
               ),
             ],
           );
@@ -2003,6 +2029,16 @@ class _HomeShellState extends State<HomeShell> {
                   ),
                 ),
                 const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: FilledButton.icon(
+                    onPressed: _queueRunning ? null : _sendFilesNow,
+                    icon: const Icon(Icons.send_rounded, size: 20),
+                    label: const Text('Send Files Now'),
+                  ),
+                ),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
