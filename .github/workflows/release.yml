@@ -111,11 +111,21 @@ jobs:
 
           class MainActivity : FlutterActivity() {
               private var platformChannel: MethodChannel? = null
+              private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
 
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
                   val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "better_localsend/platform")
                   platformChannel = ch
+                  // Android filters inbound UDP multicast unless a MulticastLock is held;
+                  // without it LAN discovery finds zero peers on most phones.
+                  try {
+                      val wifi = applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                      multicastLock = wifi.createMulticastLock("bls_multicast").apply {
+                          setReferenceCounted(false)
+                          acquire()
+                      }
+                  } catch (_: Exception) {}
                   ch.setMethodCallHandler { call, result ->
                       when (call.method) {
                           "requestPermissions" -> {
@@ -159,6 +169,14 @@ jobs:
               override fun onNewIntent(intent: Intent) {
                   super.onNewIntent(intent)
                   handleShareIntent(intent)
+              }
+
+              override fun onDestroy() {
+                  try {
+                      multicastLock?.release()
+                  } catch (_: Exception) {}
+                  multicastLock = null
+                  super.onDestroy()
               }
 
               private fun handleShareIntent(intent: Intent?) {
@@ -229,6 +247,18 @@ jobs:
         working-directory: app
         run: |
           flutter create --platforms=macos --project-name better_localsend .
+          # macOS 15+ blocks LAN sockets without a local-network usage string and
+          # multicast entitlement; discovery silently finds zero peers without them.
+          python3 - <<'PY'
+          import plistlib
+          p = "macos/Runner/Info.plist"
+          with open(p, "rb") as f:
+              pl = plistlib.load(f)
+          pl["NSLocalNetworkUsageDescription"] = "BetterLocalSend discovers and transfers files with nearby devices on your local network."
+          pl["NSBonjourServices"] = ["_bls._tcp", "_bls._udp"]
+          with open(p, "wb") as f:
+              plistlib.dump(pl, f)
+          PY
           for f in macos/Runner/Assets.xcassets/AppIcon.appiconset/*.png; do
             [ -f "$f" ] && cp assets/icon.png "$f"
           done
