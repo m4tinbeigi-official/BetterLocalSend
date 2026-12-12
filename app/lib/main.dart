@@ -275,6 +275,13 @@ class _HomeShellState extends State<HomeShell> {
     });
     _requestMobilePermissions();
     _applyKeepAwake(_keepAwake);
+    // A first-time user should not have to press anything: bring the receiver up
+    // on launch so the other device can send to this one immediately.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _receiverRunning) return;
+      if (!_bridge.isLoaded) return;
+      _startReceiver();
+    });
   }
 
   Future<void> _enableBluetoothAssist() async {
@@ -828,14 +835,14 @@ class _HomeShellState extends State<HomeShell> {
     _syncReceiverPolicy();
     _showSnack(
       code == 0
-          ? 'Receiver listening on port 53318 (12+ parallel streams ready)'
-          : 'Could not start receiver (FFI code $code)',
+          ? 'Ready to receive files. Keep this window open.'
+          : 'Could not start receiving (code $code). Try restarting the app.',
     );
   }
 
   void _startWebShare() {
     final dir = _webShareDirCtrl.text.trim();
-    final code = _bridge.startWebShare('0.0.0.0:8080', dir, dir);
+    final code = _bridge.startWebShare('0.0.0.0:18080', dir, dir);
     setState(() {
       _webShareRunning = code == 0;
     });
@@ -1292,7 +1299,7 @@ class _HomeShellState extends State<HomeShell> {
     }
     final hostIp =
         _health.lanIps.isNotEmpty ? _health.lanIps.first : '127.0.0.1';
-    final url = 'http://$hostIp:8080';
+    final url = 'http://$hostIp:18080';
     final qr = _bridge.qrMatrix(url);
     final size = (qr['size'] as num?)?.toInt() ?? 0;
     final mods = (qr['modules'] as List?)?.cast<int>() ?? const <int>[];
@@ -1804,7 +1811,7 @@ class _HomeShellState extends State<HomeShell> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('High-Speed Multi-Stream Send',
+                Text('Send Files',
                     style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 6),
                 Text(
@@ -1838,7 +1845,7 @@ class _HomeShellState extends State<HomeShell> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('Discovered LAN Devices (${_peers.length})',
+                    Text('Devices on your Wi-Fi (${_peers.length})',
                         style: Theme.of(context).textTheme.labelLarge),
                     TextButton.icon(
                       onPressed: _scanningLan ? null : _fastScanLan,
@@ -1849,10 +1856,20 @@ class _HomeShellState extends State<HomeShell> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.radar_rounded, size: 18),
-                      label: Text(_scanningLan ? 'Scanning...' : 'Fast Scan LAN'),
+                      label: Text(_scanningLan ? 'Searching...' : 'Find Devices'),
                     ),
                   ],
                 ),
+                if (_peers.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 4),
+                    child: Text(
+                      'No device found yet. Make sure the other device is on the SAME Wi-Fi and its receiving is on, then tap Find Devices.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ),
                 if (_peers.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Wrap(
@@ -1927,7 +1944,8 @@ class _HomeShellState extends State<HomeShell> {
                       child: TextField(
                         controller: _targetCtrl,
                         decoration: const InputDecoration(
-                          labelText: 'Target(s) (IP:Port, comma-separated = Multi-Link)',
+                          labelText: 'Send to (pick a device above)',
+                          helperText: 'Usually filled automatically when a device is found',,
                           border: OutlineInputBorder(),
                           prefixIcon: Icon(Icons.devices_rounded),
                         ),
@@ -1978,8 +1996,8 @@ class _HomeShellState extends State<HomeShell> {
                   maxLines: 2,
                   minLines: 1,
                   decoration: const InputDecoration(
-                    labelText: 'File, Mobile App (.apk/.ipa/.aab), or Folder Path(s)',
-                    hintText: 'Paste paths or use Browse buttons below',
+                    labelText: 'Files to send',
+                    hintText: 'Use the Browse button below',
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.folder_open_rounded),
                   ),
@@ -1992,17 +2010,17 @@ class _HomeShellState extends State<HomeShell> {
                     FilledButton.tonalIcon(
                       onPressed: _browseAndQueueFiles,
                       icon: const Icon(Icons.file_open_rounded, size: 18),
-                      label: const Text('Browse Files (Apps, Media, Any)'),
+                      label: const Text('Choose Files'),
                     ),
                     FilledButton.tonalIcon(
                       onPressed: _browseAndQueueFolder,
                       icon: const Icon(Icons.create_new_folder_rounded, size: 18),
-                      label: const Text('Browse Folder'),
+                      label: const Text('Choose Folder'),
                     ),
                     FilledButton.tonalIcon(
                       onPressed: _openInstantQrShare,
                       icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                      label: const Text('Instant QR for Selected Files'),
+                      label: const Text('Share by QR Code'),
                     ),
                     OutlinedButton.icon(
                       onPressed: _enableBluetoothAssist,
@@ -2046,7 +2064,7 @@ class _HomeShellState extends State<HomeShell> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('Parallel Streams: ${_streams.round()}x',
+                    Text('Speed channels: ${_streams.round()}x',
                         style: const TextStyle(fontWeight: FontWeight.w600)),
                     Text('4 to 32 channels',
                         style: Theme.of(context).textTheme.bodySmall),
@@ -2062,7 +2080,7 @@ class _HomeShellState extends State<HomeShell> {
                 ),
                 Row(
                   children: [
-                    const Text('Chunk Size: ',
+                    const Text('Block Size: ',
                         style: TextStyle(fontWeight: FontWeight.w600)),
                     const SizedBox(width: 8),
                     ChoiceChip(
@@ -2601,7 +2619,7 @@ class _HomeShellState extends State<HomeShell> {
                 onPressed: _receiverRunning ? null : _startReceiver,
                 icon: const Icon(Icons.play_arrow_rounded),
                 label: Text(
-                    _receiverRunning ? 'Receiver Active' : 'Start Receiver'),
+                    _receiverRunning ? 'Ready to receive' : 'Turn on receiving'),
               ),
             ),
           ],
@@ -2613,18 +2631,18 @@ class _HomeShellState extends State<HomeShell> {
   Widget _buildWebShareView(BuildContext context) {
     final hostIp =
         _health.lanIps.isNotEmpty ? _health.lanIps.first : '127.0.0.1';
-    final url = 'http://$hostIp:8080';
+    final url = 'http://$hostIp:18080';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Two-Way Browser Share',
+            Text('Transfer via Browser (no app needed)',
                 style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 6),
             const Text(
-                'Let any phone or PC on your Wi-Fi download or drag-and-drop upload files without installing an app.'),
+                'Open this address in any browser on your Wi-Fi to send files here or download from here. Works on iPhone, Android, Windows and Mac with nothing installed.'),
             const SizedBox(height: 16),
             TextField(
               controller: _webShareDirCtrl,
@@ -2687,8 +2705,8 @@ class _HomeShellState extends State<HomeShell> {
                 onPressed: _webShareRunning ? null : _startWebShare,
                 icon: const Icon(Icons.public_rounded),
                 label: Text(_webShareRunning
-                    ? 'Web Share Running on :8080'
-                    : 'Start Web Share Server'),
+                    ? 'Browser transfer is ON'
+                    : 'Start Browser Transfer'),
               ),
             ),
           ],
